@@ -14,7 +14,7 @@ interface ChatProps {
   socket?: Socket | null;
   roomId?: string | null;
   opponentTyping?: boolean;
-  readOnly?: boolean;   // ← новый проп
+  readOnly?: boolean;
 }
 
 const MAX_MESSAGE_LENGTH = 200;
@@ -29,9 +29,9 @@ const Chat: React.FC<ChatProps> = ({
   readOnly = false,
 }) => {
   const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const isTypingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -42,21 +42,53 @@ const Chat: React.FC<ChatProps> = ({
     if (!readOnly) inputRef.current?.focus();
   }, [readOnly]);
 
+  const stopTyping = () => {
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = undefined;
+    }
+    if (isTypingRef.current) {
+      isTypingRef.current = false;
+      socket?.emit('typing', roomId, false);
+    }
+  };
+
+  // При размонтировании/смене комнаты обязательно снимаем индикатор набора.
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (isTypingRef.current) {
+        isTypingRef.current = false;
+        socket?.emit('typing', roomId, false);
+      }
+    };
+  }, [socket, roomId]);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (readOnly) return;
     const value = e.target.value;
     setInput(value);
-    if (!isTyping && value.trim()) {
-      setIsTyping(true);
-      socket?.emit('typing', roomId, true);
+
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = undefined;
     }
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    typingTimeoutRef.current = setTimeout(() => {
-      if (isTyping) {
-        setIsTyping(false);
-        socket?.emit('typing', roomId, false);
+
+    if (value.trim()) {
+      if (!isTypingRef.current) {
+        isTypingRef.current = true;
+        socket?.emit('typing', roomId, true);
       }
-    }, 2000);
+      typingTimeoutRef.current = setTimeout(() => {
+        typingTimeoutRef.current = undefined;
+        if (isTypingRef.current) {
+          isTypingRef.current = false;
+          socket?.emit('typing', roomId, false);
+        }
+      }, 2000);
+    } else {
+      stopTyping();
+    }
   };
 
   const handleSend = () => {
@@ -65,11 +97,7 @@ const Chat: React.FC<ChatProps> = ({
     if (trimmed) {
       onSend(trimmed);
       setInput('');
-      if (isTyping) {
-        setIsTyping(false);
-        socket?.emit('typing', roomId, false);
-        if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      }
+      stopTyping();
     }
   };
 

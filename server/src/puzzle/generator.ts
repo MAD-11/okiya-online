@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Board, Tile, Plant, Symbol, Cell } from '../game/types';
 import { Puzzle, PuzzleDifficulty } from './types';
 
@@ -45,7 +46,7 @@ function pick<T>(arr: T[]): T {
 }
 
 function generateId(): string {
-  return Math.random().toString(36).substring(2, 10).toUpperCase();
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
 }
 
 function emptyBoard(): Board {

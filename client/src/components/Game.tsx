@@ -68,10 +68,6 @@ const Game: React.FC = () => {
   );
 
   useEffect(() => {
-    console.log('showTutorial changed:', showTutorial);
-  }, [showTutorial]);
-
-  useEffect(() => {
     if (gameState?.isSpectator && gameState.status === 'playing') {
       document.title = `👁 ${gameState.nickRed} vs ${gameState.nickBlack} — Окийя`;
     } else if (gameState && gameState.status === 'playing' && gameState.myColor) {
@@ -145,35 +141,44 @@ const Game: React.FC = () => {
     setPersonalGameOver(null);
     setWaitingRestart(false);
     setReconnecting(false);
+    setOpponentTyping(false);
   };
 
   const copyRoomCode = () => {
     if (roomId) {
       const url = `${window.location.origin}?room=${roomId}`;
-      navigator.clipboard.writeText(url);
-      setMessage('Ссылка на комнату скопирована!');
+      navigator.clipboard?.writeText(url)
+        .then(() => setMessage('Ссылка на комнату скопирована!'))
+        .catch(() => setMessage('Не удалось скопировать ссылку'));
       setTimeout(() => setMessage(''), 2000);
     }
   };
 
-  // 1) Баннер «переподключение» — только UX, никаких emit
+  // 1) Баннер «переподключение» — только UX, никаких emit.
+  // Не кладём reconnecting в зависимости, иначе таймаут 5с запускает эффект
+  // заново и баннер «Переподключение...» висит бесконечно.
   useEffect(() => {
-    if (!connected && roomId && !reconnecting) {
+    if (!connected && roomId) {
       setReconnecting(true);
       setMessage('Потеряно соединение с сервером. Переподключение...');
       const timeout = setTimeout(() => {
         if (!connected) {
           setMessage('Не удалось переподключиться. Обновите страницу.');
+          setReconnecting(false);
         }
-        setReconnecting(false);
       }, 5000);
       return () => clearTimeout(timeout);
     }
-    if (connected && reconnecting) {
+    if (connected) {
       setReconnecting(false);
-      setMessage('');
+      setMessage(prev => (
+        prev === 'Потеряно соединение с сервером. Переподключение...' ||
+        prev === 'Не удалось переподключиться. Обновите страницу.'
+          ? ''
+          : prev
+      ));
     }
-  }, [connected, roomId, reconnecting]);
+  }, [connected, roomId]);
 
   // 2) Ровно один reconnect_room на каждое новое соединение (по socket.id).
   // Это закрывает и «F5», и «временная потеря сети», без двойного emit.
@@ -203,6 +208,7 @@ const Game: React.FC = () => {
   }, [socket, connected]);
 
   const createRoom = (maxWins: number) => {
+    initAudio();
     const n = ensureNick();
     socket?.emit('create_room', { maxWins, playerId, nick: n, skin: localSkin, isPrivate }, (res: any) => {
       if (res.roomId) {
@@ -213,6 +219,7 @@ const Game: React.FC = () => {
         setMessage('');
         setPersonalGameOver(null);
         setWaitingRestart(false);
+        setOpponentTyping(false);
       }
     });
   };
@@ -220,6 +227,7 @@ const Game: React.FC = () => {
   const joinRoom = (code?: string) => {
     const id = code || joinCode;
     if (!id) return;
+    initAudio();
     const n = ensureNick();
     if (!socket) {
       setMessage('Нет соединения с сервером');
@@ -236,6 +244,7 @@ const Game: React.FC = () => {
         setMessage('');
         setPersonalGameOver(null);
         setWaitingRestart(false);
+        setOpponentTyping(false);
       }
     });
   };
@@ -245,6 +254,7 @@ const Game: React.FC = () => {
       setMessage('Нет соединения с сервером');
       return;
     }
+    initAudio();
     socket.emit('spectate_room', { roomId: roomIdToSpectate, playerId }, (res: any) => {
       if (res?.error) {
         setMessage(res.error);
@@ -258,6 +268,7 @@ const Game: React.FC = () => {
       setMessage('');
       setPersonalGameOver(null);
       setWaitingRestart(false);
+      setOpponentTyping(false);
     });
   };
 
@@ -292,9 +303,10 @@ const Game: React.FC = () => {
       return;
     }
     socket.emit('move', roomId, row, col, (res: any) => {
-      if (res.error) {
+      if (res?.error) {
         setMessage(res.error);
       } else {
+        setMessage('');
         playMoveSound();
       }
     });
@@ -338,7 +350,9 @@ const Game: React.FC = () => {
         setPersonalGameOver(null);
         setWaitingRestart(false);
         setMessage('');
+        setOpponentTyping(false);
       }
+      gameStateRef.current = state;
       setGameState(state);
     };
 
@@ -364,9 +378,9 @@ const Game: React.FC = () => {
           text += ' Серия проиграна.';
         }
         clearSavedRoom();
-      } else if (gs?.maxWins === 1) {
-        clearSavedRoom();
       }
+      // Для одиночной игры комнату не закрываем: после неё доступен реванш,
+      // а сохранённые roomId/token нужны для переподключения после F5.
       setPersonalGameOver(text);
     };
 
@@ -391,6 +405,7 @@ const Game: React.FC = () => {
       setRoomId(null);
       setPersonalGameOver(null);
       setWaitingRestart(false);
+      setOpponentTyping(false);
     };
 
     socket.on('game_state', onGameState);
@@ -717,7 +732,7 @@ const Game: React.FC = () => {
             {gameState.status === 'playing' && !isSpectator && (
               <div style={{ textAlign: 'center' }}>
                 <p style={styles.turnIndicator}>{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
-                <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} />
+                <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
               </div>
             )}
             {personalGameOver && (
@@ -800,7 +815,7 @@ const Game: React.FC = () => {
           {gameState.status === 'playing' && !isSpectator && (
             <div style={{ marginBottom: 4, textAlign: 'center' }}>
               <p style={styles.turnIndicator}>{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
-              <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} />
+              <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
             </div>
           )}
           <div style={styles.gameLayoutDesktop}>

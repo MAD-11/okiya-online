@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Socket } from 'socket.io-client';
 import Board from './Board';
@@ -74,6 +74,8 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [showBestMove, setShowBestMove] = useState(false);
+  const activeGameIdRef = useRef(gameId);
+  activeGameIdRef.current = gameId;
 
   // Отслеживание ширины
   useEffect(() => {
@@ -85,21 +87,25 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
   // Загрузка реплея
   useEffect(() => {
     if (!socket) return;
+    let cancelled = false;
     setLoading(true);
     setError(null);
     setReplay(null);
     setStep(0);
     setPlaying(false);
     setAnalysis(null);
+    setAnalysisLoading(false);
     setAnalysisError(null);
     setShowBestMove(false);
 
     socket.emit('replay:get', gameId, (res: any) => {
+      if (cancelled) return;
       setLoading(false);
       if (res?.error) { setError(res.error); return; }
       if (!res?.meta) { setError('Реплей не найден'); return; }
       setReplay({ meta: res.meta, moves: res.moves || [] });
     });
+    return () => { cancelled = true; };
   }, [socket, gameId]);
 
   // Сброс подсветки лучшего хода при смене шага
@@ -171,11 +177,13 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
   };
 
   const handleAnalyze = useCallback(() => {
-    if (!socket || !gameId) return;
+    if (!socket || !gameId || analysisLoading) return;
+    const requestedGameId = gameId;
     setAnalysisLoading(true);
     setAnalysisError(null);
 
     socket.emit('replay:analyze', gameId, (res: any) => {
+      if (activeGameIdRef.current !== requestedGameId) return;
       setAnalysisLoading(false);
       if (res?.error) {
         setAnalysisError(res.error);
@@ -185,7 +193,7 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
         setAnalysis(res.analysis);
       }
     });
-  }, [socket, gameId]);
+  }, [socket, gameId, analysisLoading]);
 
   const handleExit = () => { if (playing) setConfirmExitOpen(true); else onClose(); };
   const confirmExit = () => { setConfirmExitOpen(false); onClose(); };

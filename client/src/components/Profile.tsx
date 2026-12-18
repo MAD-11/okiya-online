@@ -27,9 +27,11 @@ const Profile: React.FC<{ onClose: () => void; socket: Socket | null; playerId: 
   const [replayGameId, setReplayGameId] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     if (socket && playerId) {
       setLoading(true);
       socket.emit('get_profile', playerId, (data: Stats) => {
+        if (cancelled) return;
         setStats(data || { games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] });
         setLoading(false);
       });
@@ -37,6 +39,7 @@ const Profile: React.FC<{ onClose: () => void; socket: Socket | null; playerId: 
       setStats({ games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] });
       setLoading(false);
     }
+    return () => { cancelled = true; };
   }, [socket, playerId]);
 
   const formatDate = (ts: number) =>

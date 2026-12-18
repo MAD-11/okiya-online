@@ -1,22 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface TimerProps {
   turnStartedAt: number;
   turnDuration: number;
+  /** Время сервера на момент получения состояния — компенсирует разницу часов. */
+  serverNow?: number;
 }
 
-const Timer: React.FC<TimerProps> = ({ turnStartedAt, turnDuration }) => {
+const Timer: React.FC<TimerProps> = ({ turnStartedAt, turnDuration, serverNow }) => {
   const [remaining, setRemaining] = useState(0);
+  const clockOffsetRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof serverNow === 'number' && Number.isFinite(serverNow)) {
+      clockOffsetRef.current = serverNow - Date.now();
+    } else {
+      clockOffsetRef.current = 0;
+    }
+  }, [serverNow]);
 
   useEffect(() => {
     const update = () => {
-      const elapsed = Date.now() - turnStartedAt;
-      setRemaining(Math.max(0, turnDuration - elapsed));
+      const nowOnServer = Date.now() + clockOffsetRef.current;
+      const elapsed = nowOnServer - turnStartedAt;
+      setRemaining(Math.max(0, Math.min(turnDuration, turnDuration - elapsed)));
     };
     update();
     const interval = setInterval(update, 200);
     return () => clearInterval(interval);
-  }, [turnStartedAt, turnDuration]);
+  }, [turnStartedAt, turnDuration, serverNow]);
 
   const seconds = Math.ceil(remaining / 1000);
   const isLow = remaining < 10000;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Socket } from 'socket.io-client';
 import Board from './Board';
 import LastPickedTile from './LastPickedTile';
@@ -37,9 +37,17 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [totalSolved, setTotalSolved] = useState<number | null>(null);
   const [showHint, setShowHint] = useState(false);
+  const requestSeqRef = useRef(0);
+  const solvingRef = useRef(false);
 
   const requestPuzzle = useCallback(() => {
-    if (!socket) return;
+    const seq = ++requestSeqRef.current;
+    solvingRef.current = false;
+    if (!socket) {
+      setLoading(false);
+      setError('Нет соединения с сервером');
+      return;
+    }
     setLoading(true);
     setError(null);
     setSolved(false);
@@ -47,25 +55,31 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
     setShowHint(false);
 
     socket.emit('puzzle:request', { difficulty, playerId }, (res: any) => {
+      if (seq !== requestSeqRef.current) return;
       setLoading(false);
       if (res?.error) {
         setError(res.error);
         return;
       }
-      const p: Puzzle = res.puzzle;
+      const p: Puzzle = res?.puzzle;
+      if (!p?.board) {
+        setError('Не удалось получить пазл');
+        return;
+      }
       setPuzzle(p);
       setBoard(p.board.map(row => [...row]));
       setLastPickedTile(p.lastPickedTile);
     });
-  }, [socket, difficulty]);
+  }, [socket, difficulty, playerId]);
 
   useEffect(() => {
     requestPuzzle();
+    return () => { requestSeqRef.current += 1; };
   }, [requestPuzzle]);
 
   const handleCellClick = useCallback((row: number, col: number) => {
     initAudio();
-    if (!puzzle || !board || solved || !socket) return;
+    if (!puzzle || !board || solved || !socket || solvingRef.current) return;
 
     const cell = board[row][col];
     if (!cell || typeof cell === 'string') {
@@ -80,10 +94,14 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
     }
 
     // Решение проверяет сервер — он источник правды
+    const seq = requestSeqRef.current;
+    solvingRef.current = true;
     socket.emit(
       'puzzle:solved',
       { puzzleId: puzzle.id, playerId, row, col },
       (res: any) => {
+        if (seq !== requestSeqRef.current) return;
+        solvingRef.current = false;
         if (res?.error) {
           setMessage(`❌ ${res.error}`);
           return;
@@ -111,6 +129,7 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
 
   const handleReset = () => {
     if (!puzzle) return;
+    solvingRef.current = false;
     setBoard(puzzle.board.map(row => [...row]));
     setLastPickedTile(puzzle.lastPickedTile);
     setSolved(false);
@@ -154,9 +173,11 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
                 hostSkin={skin}
                 guestSkin={skin}
                 shake={false}
-                clickableCells={board.map(row =>
-                  row.map(cell => !!cell && typeof cell !== 'string')
-                )}
+                clickableCells={solved
+                  ? validMovesForDisplay
+                  : board.map(row =>
+                      row.map(cell => !!cell && typeof cell !== 'string')
+                    )}
               />
               <LastPickedTile tile={lastPickedTile} />
             </div>

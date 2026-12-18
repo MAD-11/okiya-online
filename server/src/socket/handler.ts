@@ -311,6 +311,9 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
     isHost: playerSocketId === game.hostSocketId,
     turnStartedAt: game.turnStartedAt,
     turnDuration: game.turnDuration,
+    // Серверное время нужно клиенту, чтобы таймер не зависел от
+    // рассинхронизации часов на устройстве игрока.
+    serverNow: Date.now(),
     lastMove: game.lastMove,
     opponentConnected,
     nickRed: game.nickRed,
@@ -471,6 +474,14 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         return callback({ error: 'Комната не найдена' });
       }
 
+      // В активную или завершённую игру нельзя войти как новый игрок:
+      // после разрыва соединения слот сохраняется за игроком до reconnect
+      // по токену, а не передаётся случайному участнику.
+      if (game.status !== 'waiting') {
+        logger.warn(`Room ${roomId} is not waiting for players (status=${game.status})`);
+        return callback({ error: 'Игра уже началась' });
+      }
+
       if (game.players.red && !io.sockets.sockets.has(game.players.red)) game.players.red = undefined;
       if (game.players.black && !io.sockets.sockets.has(game.players.black)) game.players.black = undefined;
 
@@ -576,9 +587,11 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         if (game.status === 'playing') {
           game.resumeTimer();
         }
-        socket.emit('game_state', getClientGameState(game, socket.id, io));
-        saveGame(roomId, game);
+        // Отправляем состояние обоим игрокам: соперник должен сразу увидеть,
+        // что игрок вернулся в сеть (opponentConnected), а не ждать хода.
+        sendPersonalGameState(io, game);
         sendSpectatorGameState(io, game);
+        saveGame(roomId, game);
         callback({ success: true });
       }).catch(err => {
         logger.error('reconnect_room error', err);
@@ -872,6 +885,8 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
 
           const remainingSocketId = game.players.red || game.players.black!;
           const remainingSocket = io.sockets.sockets.get(remainingSocketId)!;
+          // Игрок вышел — сбрасываем индикатор набора у оставшегося.
+          remainingSocket.emit('opponent_typing', false);
           const isRemainingRed = game.players.red === remainingSocketId;
           const remainingPlayerId = isRemainingRed ? hostPlayerId : guestPlayerId;
           const remainingToken = isRemainingRed ? hostToken : guestToken;
@@ -954,10 +969,14 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
 
       for (const [roomId, game] of games.entries()) {
         if (game.players.red === socket.id || game.players.black === socket.id) {
+          const otherSocketId = game.players.red === socket.id ? game.players.black : game.players.red;
+          if (otherSocketId) {
+            const otherSocket = io.sockets.sockets.get(otherSocketId);
+            otherSocket?.emit('opponent_typing', false);
+          }
           sendPersonalGameState(io, game);
           sendSpectatorGameState(io, game);
 
-          const otherSocketId = game.players.red === socket.id ? game.players.black : game.players.red;
           const otherConnected = !!otherSocketId && io.sockets.sockets.has(otherSocketId);
           // Если партия уже завершена и второй игрок тоже не в сети,
           // комнату можно освобождать (реванш уже некому запросить).
@@ -1073,15 +1092,19 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         // в течение grace-периода, а слот должен оставаться за ним.
         const redOnline = !!game.players.red && io.sockets.sockets.has(game.players.red);
         const blackOnline = !!game.players.black && io.sockets.sockets.has(game.players.black);
+        const onlineCount = (redOnline ? 1 : 0) + (blackOnline ? 1 : 0);
 
-        if (!game.isPrivate && (redOnline || blackOnline)) {
+        // Завершённые комнаты не показываем в списке открытых:
+        // в них нельзя войти, а одиночная игра ещё ждёт реванша игроков.
+        if (!game.isPrivate && game.status !== 'finished' && onlineCount > 0) {
           rooms.push({
             roomId,
-            players: `${redOnline ? 1 : 0}/2`,
+            players: `${onlineCount}/2`,
             status: game.status,
             nickRed: redOnline ? game.nickRed : 'ожидание',
             nickBlack: blackOnline ? game.nickBlack : 'ожидание',
             isActive: game.status === 'playing' && redOnline && blackOnline,
+            canJoin: game.status === 'waiting' && onlineCount < 2,
             canSpectate: !game.isPrivate && game.status === 'playing' && redOnline && blackOnline,
           });
         }
