@@ -8,6 +8,7 @@ interface Room {
   nickRed?: string;
   nickBlack?: string;
   isActive?: boolean;
+  canJoin?: boolean;
   canSpectate?: boolean;
 }
 
@@ -58,7 +59,11 @@ const RoomList: React.FC<RoomListProps> = ({ onJoin, onSpectate, socket, onClose
         ) : (
           rooms.map(room => {
             const showSpectate = room.canSpectate === true;
-            const showJoin = !showSpectate && room.players !== '2/2';
+            const showJoin = !showSpectate && (
+              typeof room.canJoin === 'boolean'
+                ? room.canJoin
+                : room.players !== '2/2'
+            );
             return (
               <div key={room.roomId} style={styles.roomCard}>
                 <div style={styles.roomInfo}>

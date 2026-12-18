@@ -123,7 +123,9 @@ export function analyzeGame(meta: ReplayMeta, moves: ReplayMove[]): GameAnalysis
     const actual = scored.find(
       s => s.row === move.row && s.col === move.col
     );
-    const actualScore = actual?.score ?? -Infinity;
+    // Некорректный/нелегальный ход в реплее не должен давать Infinity
+    // (в JSON он превратится в null). Считаем его максимально плохим.
+    const actualScore = actual ? actual.score : -WIN_SCORE;
 
     const delta = Math.max(0, best.score - actualScore);
     const verdict = classifyVerdict(delta, best.score, actualScore);
@@ -137,7 +139,7 @@ export function analyzeGame(meta: ReplayMeta, moves: ReplayMove[]): GameAnalysis
       bestScore: best.score,
       actualScore,
       delta,
-      verdict: isBest ? 'brilliant' : verdict,
+      verdict,
       isBest,
       actualWasWinning: actualScore >= WIN_SCORE,
       bestWasWinning: best.score >= WIN_SCORE,

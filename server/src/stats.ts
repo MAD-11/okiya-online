@@ -15,6 +15,21 @@ const RATING_PREFIX = 'okiya:rating:';
 const DEFAULT_RATING = 1000;
 const K_FACTOR = 32;
 
+// Атомарно читает оба рейтинга, считает новый ELO и записывает результат.
+const UPDATE_RATINGS_SCRIPT = `
+local ra = tonumber(redis.call('GET', KEYS[1]) or ARGV[1]) or tonumber(ARGV[1])
+local rb = tonumber(redis.call('GET', KEYS[2]) or ARGV[1]) or tonumber(ARGV[1])
+local scoreA = tonumber(ARGV[2])
+local k = tonumber(ARGV[3])
+local expectedA = 1 / (1 + 10 ^ ((rb - ra) / 400))
+local expectedB = 1 - expectedA
+local newA = math.floor(ra + k * (scoreA - expectedA) + 0.5)
+local newB = math.floor(rb + k * ((1 - scoreA) - expectedB) + 0.5)
+redis.call('SET', KEYS[1], tostring(newA))
+redis.call('SET', KEYS[2], tostring(newB))
+return {newA, newB}
+`;
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout;
   const timeout = new Promise<T>((_, reject) => {
@@ -30,10 +45,6 @@ async function getPlayerRating(playerId: string): Promise<number> {
   } catch {
     return DEFAULT_RATING;
   }
-}
-
-async function setPlayerRating(playerId: string, rating: number): Promise<void> {
-  await withTimeout(pubClient.set(RATING_PREFIX + playerId, String(rating)), REDIS_TIMEOUT);
 }
 
 export function calculateNewRatings(
@@ -52,19 +63,28 @@ export function calculateNewRatings(
 async function updateRatings(result: GameResult): Promise<void> {
   const hostId = result.players.host;
   const guestId = result.players.guest;
-  if (!hostId || !guestId) return;
-
-  const hostRating = await getPlayerRating(hostId);
-  const guestRating = await getPlayerRating(guestId);
+  if (!hostId || !guestId || hostId === guestId) return;
 
   let hostScore: number;
   if (result.winner === 'host') hostScore = 1;
   else if (result.winner === 'guest') hostScore = 0;
   else hostScore = 0.5;
 
-  const { newA, newB } = calculateNewRatings(hostRating, guestRating, hostScore);
-  await setPlayerRating(hostId, newA);
-  await setPlayerRating(guestId, newB);
+  // Чтение и запись рейтингов обоих игроков должны быть одной атомарной
+  // операцией. Иначе два параллельно завершившихся матча с одним и тем же
+  // игроком могут прочитать старое значение и потерять одно изменение ELO.
+  await withTimeout(
+    pubClient.eval(
+      UPDATE_RATINGS_SCRIPT,
+      2,
+      RATING_PREFIX + hostId,
+      RATING_PREFIX + guestId,
+      String(DEFAULT_RATING),
+      String(hostScore),
+      String(K_FACTOR),
+    ),
+    REDIS_TIMEOUT,
+  );
 }
 
 export async function saveGameResult(result: GameResult): Promise<void> {
@@ -72,10 +92,18 @@ export async function saveGameResult(result: GameResult): Promise<void> {
     const hostKey = `okiya:stats:${result.players.host}`;
     const guestKey = `okiya:stats:${result.players.guest}`;
     const json = JSON.stringify(result);
-    await withTimeout(pubClient.lpush(hostKey, json), REDIS_TIMEOUT);
-    await withTimeout(pubClient.lpush(guestKey, json), REDIS_TIMEOUT);
-    await withTimeout(pubClient.ltrim(hostKey, 0, 99), REDIS_TIMEOUT);
-    await withTimeout(pubClient.ltrim(guestKey, 0, 99), REDIS_TIMEOUT);
+
+    // Оба списка историй обновляем одной транзакцией: запись не должна
+    // остаться только у одного игрока при ошибке/обрыве соединения.
+    const multi = pubClient.multi();
+    multi.lpush(hostKey, json);
+    multi.ltrim(hostKey, 0, 99);
+    if (guestKey !== hostKey) {
+      multi.lpush(guestKey, json);
+      multi.ltrim(guestKey, 0, 99);
+    }
+    await withTimeout(multi.exec(), REDIS_TIMEOUT);
+
     await updateRatings(result);
   } catch (err) {
     console.error('saveGameResult failed (non-critical):', err);
@@ -192,18 +220,29 @@ export async function peekActivePuzzle(
 }
 
 /** Атомарно: прочитать, проверить playerId, удалить. Возвращает пазл или null. */
+const CONSUME_PUZZLE_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local ok, stored = pcall(cjson.decode, raw)
+if not ok or type(stored) ~= 'table' or stored.playerId ~= ARGV[1] then
+  return nil
+end
+redis.call('DEL', KEYS[1])
+return raw
+`;
+
 export async function consumeActivePuzzle(
   puzzleId: string,
   playerId: string,
 ): Promise<any | null> {
   try {
     const key = PUZZLE_PREFIX + puzzleId;
-    const raw = await withTimeout(pubClient.get(key), REDIS_TIMEOUT);
-    if (!raw) return null;
+    const raw = await withTimeout(
+      pubClient.eval(CONSUME_PUZZLE_SCRIPT, 1, key, playerId),
+      REDIS_TIMEOUT,
+    );
+    if (typeof raw !== 'string') return null;
     const stored: StoredPuzzle = JSON.parse(raw);
-    if (stored.playerId !== playerId) return null;
-    const deleted = await withTimeout(pubClient.del(key), REDIS_TIMEOUT);
-    if (deleted === 0) return null; // параллельный запрос успел раньше
     return stored.puzzle;
   } catch (err) {
     console.error('consumeActivePuzzle failed:', err);

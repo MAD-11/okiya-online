@@ -4,7 +4,7 @@ import Timer from './Timer';
 import LastPickedTile from './LastPickedTile';
 import { initBoard, checkWin, isValidMove } from '../game/gameLogic';
 import { Tile, Board as BoardType, GameStatus } from '../types/game';
-import { playMoveSound, playWinSound, playLoseSound, playDrawSound } from '../utils/sound';
+import { playMoveSound, playWinSound, playLoseSound, playDrawSound, initAudio } from '../utils/sound';
 import { useTheme } from '../contexts/ThemeContext';
 import ConfirmDialog from './ConfirmDialog';
 
@@ -21,6 +21,7 @@ const CREATE_TWO_SCORE = 40;
 const BLOCK_TWO_SCORE = 30;
 const CENTER_BONUS = 8;
 const FLEXIBILITY_BONUS = 2;
+const TURN_DURATION = 30_000;
 
 const difficultyLabel: Record<'easy' | 'medium' | 'hard', string> = {
   easy: '🟢 Лёгкий',
@@ -86,6 +87,9 @@ const getValidMoves = (board: BoardType, last: Tile | null) => {
   return moves;
 };
 
+const isBoardFull = (board: BoardType): boolean =>
+  board.every(row => row.every(cell => typeof cell === 'string'));
+
 const evaluatePosition = (
   board: BoardType,
   bot: 'red' | 'black',
@@ -94,6 +98,8 @@ const evaluatePosition = (
 ): number => {
   let score = 0;
   if (checkWin(board, bot)) return WIN_SCORE;
+  if (checkWin(board, player)) return -WIN_SCORE;
+  if (isBoardFull(board)) return 0;
   if (canWinNextMove(board, player, last)) score -= BLOCK_WIN_SCORE;
 
   score += countLines(board, bot, 3) * CREATE_THREE_SCORE;
@@ -121,8 +127,15 @@ const minimax = (
   last: Tile | null,
 ): number => {
   if (depth === 0) return evaluatePosition(board, bot, player, last);
+  if (checkWin(board, bot)) return WIN_SCORE;
+  if (checkWin(board, player)) return -WIN_SCORE;
   const moves = getValidMoves(board, last);
-  if (moves.length === 0) return isBot ? -WIN_SCORE : WIN_SCORE;
+  if (moves.length === 0) {
+    // Полная доска без победной линии — ничья, а не победа/поражение.
+    if (isBoardFull(board)) return 0;
+    // Ходов нет, но клетки остались — игрок, которому нечем ходить, проиграл.
+    return isBot ? -WIN_SCORE : WIN_SCORE;
+  }
   if (isBot) {
     let best = -Infinity;
     for (const m of moves) {
@@ -172,8 +185,14 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
       const moves = getValidMoves(cb, cl);
       if (moves.length === 0) {
         setStatus('finished'); setGameOver(true);
-        setMessage('🎉 Вы победили (бот заблокирован)!');
-        playWinSound(); setWaitingBot(false); return;
+        if (isBoardFull(cb)) {
+          setMessage('Ничья!');
+          playDrawSound();
+        } else {
+          setMessage('🎉 Вы победили (бот заблокирован)!');
+          playWinSound();
+        }
+        setWaitingBot(false); return;
       }
       let chosenMove: { row: number; col: number; tile: Tile };
       if (difficulty === 'easy') {
@@ -198,13 +217,14 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
       setBoard(nb);
       setLastPickedTile(tile);
       setLastMove({ row, col });
+      setMessage('');
       playMoveSound();
       if (checkWin(nb, botColor)) {
         setStatus('finished'); setGameOver(true);
         setMessage('🤖 Бот победил!');
         playLoseSound(); setWaitingBot(false); return;
       }
-      const isFull = nb.every(r => r.every(c => typeof c === 'string'));
+      const isFull = isBoardFull(nb);
       if (isFull) {
         setStatus('finished'); setGameOver(true);
         setMessage('Ничья!'); playDrawSound(); setWaitingBot(false); return;
@@ -227,6 +247,7 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
 
   const handlePlayerMove = useCallback((row: number, col: number) => {
     if (status !== 'playing' || currentPlayer !== playerColor || gameOver) return;
+    initAudio();
     const cell = board[row][col];
     if (!cell || typeof cell === 'string') return;
     if (!isValidMove(board, row, col, lastPickedTile)) {
@@ -234,6 +255,7 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
       setTimeout(() => setMessage(''), 1000);
       return;
     }
+    setMessage('');
     const nb = board.map(r => [...r]);
     nb[row][col] = playerColor;
     setBoard(nb);
@@ -244,7 +266,7 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
       setStatus('finished'); setGameOver(true);
       setMessage('🎉 Вы победили!'); playWinSound(); return;
     }
-    const isFull = nb.every(r => r.every(c => typeof c === 'string'));
+    const isFull = isBoardFull(nb);
     if (isFull) {
       setStatus('finished'); setGameOver(true);
       setMessage('Ничья!'); playDrawSound(); return;
@@ -253,7 +275,21 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
     setTurnStartedAt(Date.now());
   }, [board, currentPlayer, lastPickedTile, status, gameOver, playerColor, botColor]);
 
+  // Ограничение времени хода игрока: по истечении 30 секунд ход переходит боту.
+  useEffect(() => {
+    if (currentPlayer !== playerColor || status !== 'playing' || gameOver) return;
+    const elapsed = Date.now() - turnStartedAt;
+    const remaining = Math.max(0, TURN_DURATION - elapsed);
+    const timeout = setTimeout(() => {
+      setMessage('⏰ Время вышло — ход переходит боту');
+      setCurrentPlayer(botColor);
+      setTurnStartedAt(Date.now());
+    }, remaining);
+    return () => clearTimeout(timeout);
+  }, [currentPlayer, status, gameOver, turnStartedAt, playerColor, botColor]);
+
   const resetGame = () => {
+    initAudio();
     setBoard(initBoard());
     setLastPickedTile(null);
     setLastMove(null);
@@ -306,7 +342,7 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
           {status === 'playing' && (
             <div style={styles.turnInfo}>
               <p>{currentPlayer === playerColor ? '☀️ Ваш ход' : '🌙 Ход бота...'}</p>
-              {currentPlayer === playerColor && <Timer turnStartedAt={turnStartedAt} turnDuration={30000} />}
+              {currentPlayer === playerColor && <Timer turnStartedAt={turnStartedAt} turnDuration={TURN_DURATION} />}
               {waitingBot && <p style={{ fontSize: 13 }}>Бот думает...</p>}
             </div>
           )}

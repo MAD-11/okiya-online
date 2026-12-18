@@ -76,6 +76,7 @@ export function evaluatePosition(
 ): number {
   let score = 0;
   if (checkWin(board, myColor)) return WIN_SCORE;
+  if (checkWin(board, oppColor)) return -WIN_SCORE;
   if (canWinNextMove(board, oppColor, lastTile)) score -= BLOCK_WIN_SCORE;
   score += countLines(board, myColor, 3) * CREATE_THREE_SCORE;
   score += countLines(board, myColor, 2) * CREATE_TWO_SCORE;

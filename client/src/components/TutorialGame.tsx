@@ -95,9 +95,15 @@ const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           for (let j = 0; j < 4; j++) {
             if (i === 3 && j === 3) {
               b[i][j] = { plant: 'iris', symbol: 'rain' };
-            } else {
-              b[i][j] = (i + j) % 2 === 0 ? 'red' : 'black';
+              continue;
             }
+            // Шахматная раскраска без линий: исходный (i + j) % 2 даёт
+            // победу красным по главной диагонали и чёрным по побочной,
+            // поэтому две клетки меняем цвет.
+            let isRed = (i + j) % 2 === 0;
+            if (i === 1 && j === 1) isRed = false;
+            if (i === 2 && j === 1) isRed = true;
+            b[i][j] = isRed ? 'red' : 'black';
           }
         }
         return b;
