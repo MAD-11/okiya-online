@@ -56,7 +56,9 @@ function serializeGame(game: Game): string {
     nickBlack: game.nickBlack,
     hostPlayerId: game.hostPlayerId,
     guestPlayerId: game.guestPlayerId,
+    creatorPlayerId: game.creatorPlayerId,
     maxWins: game.maxWins,
+    roundResultHandled: game.roundResultHandled,
     scores: game.scores,
     roundFinished: game.roundFinished,
     seriesWinner: game.seriesWinner,
@@ -87,6 +89,7 @@ function deserializeGame(data: string): Game {
   game.nickBlack = obj.nickBlack || 'Чёрные';
   game.hostPlayerId = obj.hostPlayerId || '';
   game.guestPlayerId = obj.guestPlayerId || '';
+  game.creatorPlayerId = obj.creatorPlayerId || '';
   game.scores = obj.scores;
   game.roundFinished = obj.roundFinished;
   game.seriesWinner = obj.seriesWinner;
@@ -96,6 +99,7 @@ function deserializeGame(data: string): Game {
   game.hostSkin = obj.hostSkin || 'sakura';
   game.guestSkin = obj.guestSkin || 'sakura';
   game.isPrivate = obj.isPrivate || false;
+  game.roundResultHandled = obj.roundResultHandled ?? obj.status === 'finished';
   return game;
 }
 
