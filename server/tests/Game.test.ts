@@ -75,4 +75,28 @@ describe('Game', () => {
     expect(game.currentPlayer).toBe('red');
     expect(game.roundFinished).toBe(false);
   });
+
+  test('серия до 3 побед не завершается при счёте 2:0', () => {
+    const series = new Game(3);
+    series.addPlayer('host-socket');
+    series.addPlayer('guest-socket');
+    series.scores.host = 1;
+    series.winner = 'red';
+    series.handleGameOver();
+    expect(series.scores.host).toBe(2);
+    expect(series.seriesWinner).toBeNull();
+    expect(series.roundFinished).toBe(true);
+  });
+
+  test('серия до 3 побед завершается при счёте 3:0', () => {
+    const series = new Game(3);
+    series.addPlayer('host-socket');
+    series.addPlayer('guest-socket');
+    series.scores.host = 2;
+    series.winner = 'red';
+    series.handleGameOver();
+    expect(series.scores.host).toBe(3);
+    expect(series.seriesWinner).toBe('host');
+    expect(series.roundFinished).toBe(false);
+  });
 });

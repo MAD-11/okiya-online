@@ -22,6 +22,8 @@ export class Game {
 
   public hostPlayerId: string = '';
   public guestPlayerId: string = '';
+  public creatorPlayerId: string = '';
+  public roundResultHandled: boolean = false;
 
   public hostSkin: string = 'sakura';
   public guestSkin: string = 'sakura';
@@ -82,13 +84,25 @@ export class Game {
     if (this.status !== 'playing') return;
     this.clearTurnTimer();
     const elapsed = Date.now() - this.turnStartedAt;
-    const remaining = Math.max(1000, this.turnDuration - elapsed);
+    let remaining = this.turnDuration - elapsed;
+    if (remaining < 1000) {
+      // Сервер/игрок отсутствовали дольше таймера — даём полный новый ход,
+      // иначе игра «сгорит» сразу после переподключения/рестарта.
+      this.turnStartedAt = Date.now();
+      remaining = this.turnDuration;
+    }
     this.turnTimer = setTimeout(() => {
       if (this.status === 'playing' && this.onTimerExpired) {
         this.onTimerExpired();
       }
     }, remaining);
-  } 
+  }
+
+  /** Останавливает таймер и отвязывает callback (для удалённых/заброшенных игр). */
+  public stopTimer(): void {
+    this.clearTurnTimer();
+    this.onTimerExpired = null;
+  }
 
   addPlayer(socketId: string): boolean {
     if (this.players.red && this.players.black) return false;
@@ -198,10 +212,10 @@ export class Game {
       return;
     }
 
-    const winThreshold = Math.ceil(this.maxWins / 2);
-    if (this.scores.host >= winThreshold) {
+    // Серия идёт до maxWins побед (3 или 5), как и заявлено в интерфейсе.
+    if (this.scores.host >= this.maxWins) {
       this.seriesWinner = 'host';
-    } else if (this.scores.guest >= winThreshold) {
+    } else if (this.scores.guest >= this.maxWins) {
       this.seriesWinner = 'guest';
     }
 
@@ -272,6 +286,7 @@ export class Game {
     this.resetVotes.clear();
     this.consecutiveSkips = 0;
     this.lastMove = null;
+    this.roundResultHandled = false;
     this.clearTurnTimer();
     this.startTurnTimer();
   }
@@ -290,6 +305,7 @@ export class Game {
     this.resetVotes.clear();
     this.consecutiveSkips = 0;
     this.lastMove = null;
+    this.roundResultHandled = false;
     this.startTurnTimer();
   }
 
