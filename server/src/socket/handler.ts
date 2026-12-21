@@ -281,16 +281,11 @@ function handleGameFinished(io: Server, roomId: string, game: Game): void {
       timestamp: Date.now(),
       maxWins: game.maxWins,
     }).catch(err => logger.error('saveGameResult failed', err));
-
-    if (game.maxWins === 1) {
-      // Одиночную игру оставляем в памяти, чтобы работал реванш.
-      saveGame(roomId, game);
-    } else {
-      finalizeRoom(roomId, game);
-    }
-  } else {
-    saveGame(roomId, game);
   }
+
+  // Комнату оставляем в памяти для реванша (одиночная игра) или
+  // новой серии (до 3/5 побед). Она очистится при выходе игроков.
+  saveGame(roomId, game);
 }
 
 function onTurnExpired(io: Server, roomId: string, game: Game): void {
