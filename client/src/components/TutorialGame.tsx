@@ -219,7 +219,7 @@ const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     <div style={styles.container}>
       <div style={styles.header}>
         <h2 style={styles.title}>🎓 Обучение: {currentStep.title}</h2>
-        <button onClick={onClose} style={styles.closeBtn}>✕</button>
+        <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть обучение">✕</button>
       </div>
       <div style={styles.content}>
         <div style={styles.description}>

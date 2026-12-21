@@ -46,10 +46,10 @@ const RoomList: React.FC<RoomListProps> = ({ onJoin, onSpectate, socket, onClose
       <div style={styles.header}>
         <h3 style={styles.title}>Открытые комнаты</h3>
         <div style={styles.headerActions}>
-          <button onClick={fetchRooms} style={styles.refreshBtn} title="Обновить">
+          <button onClick={fetchRooms} style={styles.refreshBtn} title="Обновить" aria-label={loading ? 'Обновление списка комнат' : 'Обновить список комнат'}>
             {loading ? '…' : '⟳'}
           </button>
-          <button onClick={onClose} style={styles.closeBtn}>✕</button>
+          <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть список комнат">✕</button>
         </div>
       </div>
 

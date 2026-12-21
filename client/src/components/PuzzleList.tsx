@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useId, useRef } from 'react';
 import { PuzzleDifficulty } from '../types/game';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface PuzzleListProps {
   onSelect: (difficulty: PuzzleDifficulty) => void;
@@ -7,6 +8,9 @@ interface PuzzleListProps {
 }
 
 const PuzzleList: React.FC<PuzzleListProps> = ({ onSelect, onClose }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(containerRef, onClose);
   const levels: Array<{
     value: PuzzleDifficulty;
     icon: string;
@@ -31,8 +35,15 @@ const PuzzleList: React.FC<PuzzleListProps> = ({ onSelect, onClose }) => {
   ];
 
   return (
-    <div style={styles.container}>
-      <h2 style={styles.title}>🎯 Пазлы</h2>
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      style={{ ...styles.container, outline: 'none' }}
+    >
+      <h2 id={titleId} style={styles.title}>🎯 Пазлы</h2>
       <p style={styles.subtitle}>Тренируй тактику на реальных позициях</p>
 
       <div style={styles.grid}>

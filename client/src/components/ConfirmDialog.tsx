@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useId, useRef } from 'react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -9,11 +10,22 @@ interface ConfirmDialogProps {
 }
 
 const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ open, title, message, onConfirm, onCancel }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(dialogRef, onCancel, open);
+
   if (!open) return null;
   return (
     <div style={styles.overlay}>
-      <div style={styles.dialog}>
-        <h3 style={styles.title}>{title}</h3>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={{ ...styles.dialog, outline: 'none' }}
+      >
+        <h3 id={titleId} style={styles.title}>{title}</h3>
         <p style={styles.message}>{message}</p>
         <div style={styles.buttons}>
           <button onClick={onCancel} style={styles.cancelBtn}>Отмена</button>

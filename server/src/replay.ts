@@ -1,4 +1,5 @@
 import { pubClient } from './redis';
+import { logger } from './logger';
 import { Board, Tile } from './game/types';
 
 const REPLAY_MOVES_PREFIX = 'okiya:replay:moves:';
@@ -28,17 +29,17 @@ export async function saveReplayMeta(meta: ReplayMeta): Promise<void> {
     const key = REPLAY_META_PREFIX + meta.gameId;
     await pubClient.set(key, JSON.stringify(meta), 'EX', REPLAY_TTL);
   } catch (err) {
-    console.error('saveReplayMeta failed:', err);
+    logger.error('saveReplayMeta failed:', err);
   }
 }
 
 export async function saveReplayMove(gameId: string, move: ReplayMove): Promise<void> {
   try {
     const key = REPLAY_MOVES_PREFIX + gameId;
-    await pubClient.rpush(key, JSON.stringify(move));
-    await pubClient.expire(key, REPLAY_TTL);
+    // rpush + expire одной транзакцией, чтобы список не остался без TTL.
+    await pubClient.multi().rpush(key, JSON.stringify(move)).expire(key, REPLAY_TTL).exec();
   } catch (err) {
-    console.error('saveReplayMove failed:', err);
+    logger.error('saveReplayMove failed:', err);
   }
 }
 
@@ -54,7 +55,7 @@ export async function getReplay(gameId: string): Promise<{
       moves: movesRaw.map(m => JSON.parse(m) as ReplayMove),
     };
   } catch (err) {
-    console.error('getReplay failed:', err);
+    logger.error('getReplay failed:', err);
     return { meta: null, moves: [] };
   }
 }

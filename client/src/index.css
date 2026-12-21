@@ -150,6 +150,16 @@ button.link-btn:not(:disabled):hover {
   box-shadow: none;
 }
 
+/* Доступный фокус с клавиатуры */
+:where(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+label:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* === Доска в игре с ботом (п.5) === */
 :root .board-grid {
   background-color: rgba(255, 255, 255, 0.55);
@@ -213,4 +223,27 @@ button.flat-btn:not(:disabled):hover {
   color: var(--accent) !important;
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+button.flat-btn:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 4px !important;
+  border-radius: 6px;
+}
+
+/* Уважаем системную настройку «уменьшить движение» */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .board-shake,
+  .spinner {
+    animation: none !important;
+  }
 }

@@ -68,6 +68,9 @@ function serializeGame(game: Game): string {
     hostSkin: game.hostSkin,
     guestSkin: game.guestSkin,
     isPrivate: game.isPrivate,
+    consecutiveSkips: game.consecutiveSkips,
+    restartVotes: [...game.restartVotes],
+    resetVotes: [...game.resetVotes],
   });
 }
 
@@ -99,6 +102,9 @@ function deserializeGame(data: string): Game {
   game.hostSkin = obj.hostSkin || 'sakura';
   game.guestSkin = obj.guestSkin || 'sakura';
   game.isPrivate = obj.isPrivate || false;
+  game.consecutiveSkips = obj.consecutiveSkips || 0;
+  game.restartVotes = new Set(Array.isArray(obj.restartVotes) ? obj.restartVotes : []);
+  game.resetVotes = new Set(Array.isArray(obj.resetVotes) ? obj.resetVotes : []);
   game.roundResultHandled = obj.roundResultHandled ?? obj.status === 'finished';
   return game;
 }
@@ -106,8 +112,8 @@ function deserializeGame(data: string): Game {
 export async function saveGame(roomId: string, game: Game): Promise<void> {
   try {
     const key = GAME_PREFIX + roomId;
-    await dataClient.set(key, serializeGame(game));
-    await dataClient.expire(key, GAME_TTL);
+    // SET ... EX атомарен: ключ не может остаться без TTL при обрыве между командами.
+    await dataClient.set(key, serializeGame(game), 'EX', GAME_TTL);
   } catch (err) {
     logger.error(`Failed to save game ${roomId}:`, err);
   }
@@ -178,7 +184,7 @@ export async function getCachedAnalysis(gameId: string): Promise<any | null> {
     if (!raw) return null;
     return JSON.parse(raw);
   } catch (err) {
-    console.error('getCachedAnalysis failed:', err);
+    logger.error('getCachedAnalysis failed:', err);
     return null;
   }
 }
@@ -192,6 +198,6 @@ export async function cacheAnalysis(gameId: string, analysis: any): Promise<void
       ANALYSIS_TTL
     );
   } catch (err) {
-    console.error('cacheAnalysis failed:', err);
+    logger.error('cacheAnalysis failed:', err);
   }
 }

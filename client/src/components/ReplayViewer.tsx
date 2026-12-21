@@ -5,6 +5,7 @@ import Board from './Board';
 import LastPickedTile from './LastPickedTile';
 import { Replay, Board as BoardType, Tile } from '../types/game';
 import ConfirmDialog from './ConfirmDialog';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface ReplayViewerProps {
   gameId: string;
@@ -74,6 +75,7 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [showBestMove, setShowBestMove] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const activeGameIdRef = useRef(gameId);
   activeGameIdRef.current = gameId;
 
@@ -198,9 +200,12 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
   const handleExit = () => { if (playing) setConfirmExitOpen(true); else onClose(); };
   const confirmExit = () => { setConfirmExitOpen(false); onClose(); };
 
+  useModalA11y(containerRef, handleExit);
+
   // Клавиатура
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (confirmExitOpen) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); stepBack(); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); stepForward(); }
       else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
@@ -216,25 +221,33 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
 
   // ===== Компоненты =====
   const Controls = (
-    <div style={styles.controls}>
-      <button onClick={toStart} style={styles.ctrlBtn} disabled={step === 0} title="В начало (Home)">⏮</button>
-      <button onClick={stepBack} style={styles.ctrlBtn} disabled={step === 0} title="Назад (←)">◀</button>
+    <div style={styles.controls} role="group" aria-label="Управление воспроизведением">
+      <button onClick={toStart} style={styles.ctrlBtn} disabled={step === 0} title="В начало (Home)" aria-label="В начало">⏮</button>
+      <button onClick={stepBack} style={styles.ctrlBtn} disabled={step === 0} title="Назад (←)" aria-label="Предыдущий ход">◀</button>
       <button
         onClick={togglePlay}
         style={{ ...styles.ctrlBtn, ...styles.playBtn }}
         disabled={totalMoves === 0}
         title={playing ? 'Пауза (Space)' : 'Воспроизвести (Space)'}
+        aria-label={playing ? 'Пауза' : 'Воспроизвести'}
       >
         {playing ? '⏸' : '▶'}
       </button>
-      <button onClick={stepForward} style={styles.ctrlBtn} disabled={step >= totalMoves} title="Вперёд (→)">▶</button>
-      <button onClick={toEnd} style={styles.ctrlBtn} disabled={step >= totalMoves} title="В конец (End)">⏭</button>
+      <button onClick={stepForward} style={styles.ctrlBtn} disabled={step >= totalMoves} title="Вперёд (→)" aria-label="Следующий ход">▶</button>
+      <button onClick={toEnd} style={styles.ctrlBtn} disabled={step >= totalMoves} title="В конец (End)" aria-label="В конец">⏭</button>
     </div>
   );
 
   const ProgressBar = (
     <div style={styles.progress}>
-      <div style={styles.progressBar}>
+      <div
+        style={styles.progressBar}
+        role="progressbar"
+        aria-label="Прогресс просмотра"
+        aria-valuemin={0}
+        aria-valuemax={totalMoves}
+        aria-valuenow={step}
+      >
         <div style={{ ...styles.progressFill, width: `${progressPct}%` }} />
       </div>
       <span style={styles.progressText}>{step} / {totalMoves}</span>
@@ -263,6 +276,7 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
           {!currentAnalysis.isBest && (
             <button
               onClick={() => setShowBestMove(v => !v)}
+              aria-pressed={showBestMove}
               style={{
                 ...styles.showBestBtn,
                 background: showBestMove ? 'rgba(241,196,15,0.15)' : 'transparent',
@@ -307,7 +321,14 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
 
   // ===== Рендер =====
   const content = (
-    <div style={styles.container}>
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Просмотр реплея"
+      tabIndex={-1}
+      style={{ ...styles.container, outline: 'none' }}
+    >
       <header style={styles.header}>
         <h2 style={styles.title}>📺 Реплей</h2>
         <span style={styles.headerMeta}>
@@ -328,7 +349,7 @@ const ReplayViewer: React.FC<ReplayViewerProps> = ({ gameId, socket, onClose }) 
           </span>
         )}
 
-        <button onClick={handleExit} style={styles.closeBtn} title="Закрыть (Esc)">✕</button>
+        <button onClick={handleExit} style={styles.closeBtn} title="Закрыть (Esc)" aria-label="Закрыть просмотр реплея">✕</button>
       </header>
 
       {analysisError && (
