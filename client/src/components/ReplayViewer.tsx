@@ -487,8 +487,8 @@ const styles: Record<string, React.CSSProperties> = {
   header: {
     display: 'flex',
     alignItems: 'center',
-    gap: '12px',
-    padding: '12px 20px',
+    gap: '8px',
+    padding: '12px clamp(10px, 3vw, 20px)',
     background: 'var(--card-bg)',
     borderBottom: '1px solid var(--border)',
     backdropFilter: 'blur(20px)',
@@ -611,6 +611,8 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
+    width: '100%',
+    maxWidth: '408px',
     flexShrink: 0,
   },
   infoColumn: {
@@ -768,8 +770,8 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
   },
   ctrlBtn: {
-    width: '42px',
-    height: '42px',
+    width: '44px',
+    height: '44px',
     borderRadius: '10px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { Socket } from 'socket.io-client';
 import Board from './Board';
 import LastPickedTile from './LastPickedTile';
@@ -6,6 +6,7 @@ import { isValidMove } from '../game/gameLogic';
 import { Puzzle, PuzzleDifficulty, Tile, Board as BoardType } from '../types/game';
 import { playMoveSound, playWinSound, initAudio } from '../utils/sound';
 import { useTheme } from '../contexts/ThemeContext';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface PuzzleGameProps {
   difficulty: PuzzleDifficulty;
@@ -39,6 +40,9 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
   const [showHint, setShowHint] = useState(false);
   const requestSeqRef = useRef(0);
   const solvingRef = useRef(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(containerRef, onClose);
 
   const requestPuzzle = useCallback(() => {
     const seq = ++requestSeqRef.current;
@@ -144,17 +148,24 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
   const validMovesForDisplay = Array(4).fill(null).map(() => Array(4).fill(false));
 
   return (
-    <div style={styles.container}>
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      style={{ ...styles.container, outline: 'none' }}
+    >
       <header style={styles.header}>
-        <h2 style={styles.title}>🎯 {difficultyLabel[difficulty]}</h2>
+        <h2 id={titleId} style={styles.title}>🎯 {difficultyLabel[difficulty]}</h2>
         <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть пазл">✕</button>
       </header>
 
       <div style={styles.content}>
-        {loading && <p style={styles.loading}>Генерация пазла...</p>}
+        {loading && <p style={styles.loading} role="status" aria-live="polite">Генерация пазла...</p>}
 
         {error && (
-          <div style={styles.errorBox}>
+          <div style={styles.errorBox} role="alert">
             <p style={styles.errorText}>⚠️ {error}</p>
             <button onClick={requestPuzzle} style={styles.primaryBtn}>Попробовать снова</button>
           </div>
@@ -183,10 +194,14 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
             </div>
 
             {message && (
-              <p style={{
-                ...styles.message,
-                color: solved ? 'var(--accent-2)' : message.startsWith('❌') ? 'var(--timer-low)' : 'var(--accent)',
-              }}>
+              <p
+                role="status"
+                aria-live="polite"
+                style={{
+                  ...styles.message,
+                  color: solved ? 'var(--accent-2)' : message.startsWith('❌') ? 'var(--timer-low)' : 'var(--accent)',
+                }}
+              >
                 {message}
               </p>
             )}
@@ -199,7 +214,7 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
             {showHint && <p style={styles.hintText}>{puzzle.hint}</p>}
 
             {totalSolved !== null && solved && (
-              <p style={styles.totalSolved}>Всего решено: {totalSolved}</p>
+              <p style={styles.totalSolved} role="status" aria-live="polite">Всего решено: {totalSolved}</p>
             )}
 
             <div style={styles.buttonRow}>
@@ -243,13 +258,19 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: '20px 24px',
+    gap: '8px',
+    padding: 'clamp(12px, 3vw, 20px) clamp(12px, 4vw, 24px)',
     background: 'var(--card-bg)',
     borderBottom: '1px solid var(--border)',
     backdropFilter: 'blur(20px)',
     WebkitBackdropFilter: 'blur(20px)',
   },
-  title: { margin: 0, fontSize: '20px', fontWeight: 600, letterSpacing: '0.5px' },
+  title: {
+    margin: 0,
+    fontSize: 'clamp(16px, 4.5vw, 20px)',
+    fontWeight: 600,
+    letterSpacing: '0.5px',
+  },
   closeBtn: {
     background: 'none',
     border: 'none',
@@ -257,7 +278,10 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     color: 'var(--secondary-text)',
     padding: '4px 8px',
+    minWidth: '44px',
+    minHeight: '44px',
     borderRadius: '8px',
+    flexShrink: 0,
   },
   content: {
     flex: 1,
@@ -265,8 +289,10 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: '24px 20px',
-    gap: '16px',
+    padding: 'clamp(14px, 4vw, 24px) clamp(10px, 4vw, 20px)',
+    gap: 'clamp(10px, 3vw, 16px)',
+    boxSizing: 'border-box',
+    width: '100%',
   },
   loading: { fontSize: '16px', color: 'var(--secondary-text)', fontStyle: 'italic' },
   errorBox: {
@@ -277,7 +303,13 @@ const styles: Record<string, React.CSSProperties> = {
     textAlign: 'center',
   },
   errorText: { color: 'var(--timer-low)', marginBottom: '16px', fontSize: '14px' },
-  boardWrapper: { display: 'flex', flexDirection: 'column', alignItems: 'center' },
+  boardWrapper: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: '408px',
+  },
   message: {
     fontSize: '14px',
     fontWeight: 500,
@@ -288,6 +320,7 @@ const styles: Record<string, React.CSSProperties> = {
   hintRow: { display: 'flex', justifyContent: 'center', marginTop: '4px' },
   hintBtn: {
     padding: '8px 16px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',
@@ -323,6 +356,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   primaryBtn: {
     padding: '11px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',
@@ -334,6 +368,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   secondaryBtn: {
     padding: '11px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',

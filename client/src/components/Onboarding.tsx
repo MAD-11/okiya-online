@@ -63,10 +63,6 @@ const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
         tabIndex={-1}
         style={{ ...styles.card, outline: 'none' }}
       >
-        <button onClick={handleSkip} className="flat-btn" style={styles.skipBtn} title="Пропустить">
-          Пропустить
-        </button>
-
         <div style={styles.emojiWrap}>
           <span style={styles.emoji}>{slide.emoji}</span>
           <div style={{
@@ -81,17 +77,20 @@ const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
           <p style={styles.text}>{slide.text}</p>
         </div>
 
-        <div style={styles.dots} aria-hidden="true">
-          {SLIDES.map((_, i) => (
-            <div
-              key={i}
-              style={{
-                ...styles.dot,
-                background: i === step ? slide.accent : 'var(--border)',
-                width: i === step ? '24px' : '8px',
-              }}
-            />
-          ))}
+        <div style={styles.progressRow}>
+          <span style={styles.stepLabel}>Шаг {step + 1} из {SLIDES.length}</span>
+          <div style={styles.dots} aria-hidden="true">
+            {SLIDES.map((_, i) => (
+              <div
+                key={i}
+                style={{
+                  ...styles.dot,
+                  background: i === step ? slide.accent : 'var(--border)',
+                  width: i === step ? '24px' : '8px',
+                }}
+              />
+            ))}
+          </div>
         </div>
 
         <div style={styles.buttons}>
@@ -104,6 +103,10 @@ const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
             {isLast ? 'Начать 🎮' : 'Далее →'}
           </button>
         </div>
+
+        <button onClick={handleSkip} className="flat-btn" style={styles.skipBtn} title="Пропустить">
+          Пропустить
+        </button>
       </div>
     </div>
   );
@@ -130,10 +133,11 @@ const styles: Record<string, React.CSSProperties> = {
     backdropFilter: 'blur(24px)',
     WebkitBackdropFilter: 'blur(24px)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
-    padding: '48px 36px 32px',
+    padding: 'clamp(32px, 8vw, 48px) clamp(18px, 5vw, 36px) clamp(20px, 5vw, 32px)',
     maxWidth: '480px',
     width: '100%',
-    height: 'min(560px, 88vh)',
+    boxSizing: 'border-box',
+    height: 'min(560px, 88dvh)',
     textAlign: 'center',
     position: 'relative',
     display: 'flex',
@@ -142,8 +146,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   skipBtn: {
     position: 'absolute',
-    top: '16px',
-    right: '20px',
+    top: '10px',
+    right: '14px',
     background: 'none',
     border: 'none',
     fontSize: '12px',
@@ -151,7 +155,8 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     textDecoration: 'underline',
     textUnderlineOffset: '3px',
-    padding: '4px 8px',
+    padding: '8px 12px',
+    minHeight: '44px',
   },
   emojiWrap: {
     position: 'relative',
@@ -200,6 +205,19 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--secondary-text)',
     margin: 0,
     whiteSpace: 'pre-line',
+  },
+  progressRow: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '8px',
+    flexShrink: 0,
+  },
+  stepLabel: {
+    fontSize: '11px',
+    letterSpacing: '1px',
+    textTransform: 'uppercase',
+    color: 'var(--secondary-text)',
   },
   dots: {
     display: 'flex',

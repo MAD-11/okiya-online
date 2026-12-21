@@ -22,6 +22,7 @@ import { PuzzleDifficulty } from '../types/game';
 import { getRoundActionLabel, getSeriesStatusText } from '../game/seriesUi';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
+const MOBILE_BREAKPOINT = 1024;
 
 function getOrCreatePlayerId(): string {
   let id = localStorage.getItem('okiya_playerId');
@@ -55,11 +56,12 @@ const Game: React.FC = () => {
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const joinInputRef = useRef<HTMLInputElement>(null);
+  const messageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showRules, setShowRules] = useState(false);
   const playerId = useMemo(() => getOrCreatePlayerId(), []);
   const [nick, setNick] = useState(() => getSavedNick() || '');
   const { skin: localSkin } = useTheme();
-  const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+  const [isMobile, setIsMobile] = useState(window.innerWidth <= MOBILE_BREAKPOINT);
   const [showTutorial, setShowTutorial] = useState(false);
   const [showBotGame, setShowBotGame] = useState(false);
   const [showPuzzles, setShowPuzzles] = useState(false);
@@ -83,9 +85,15 @@ const Game: React.FC = () => {
   }, [gameState?.currentPlayer, gameState?.myColor, gameState?.status, gameState?.isSpectator, gameState?.nickRed, gameState?.nickBlack]);
 
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth <= 768);
+    const handleResize = () => setIsMobile(window.innerWidth <= MOBILE_BREAKPOINT);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (messageTimerRef.current) clearTimeout(messageTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -147,13 +155,23 @@ const Game: React.FC = () => {
   };
 
   const copyRoomCode = () => {
-    if (roomId) {
-      const url = `${window.location.origin}?room=${roomId}`;
-      navigator.clipboard?.writeText(url)
-        .then(() => setMessage('Ссылка на комнату скопирована!'))
-        .catch(() => setMessage('Не удалось скопировать ссылку'));
-      setTimeout(() => setMessage(''), 2000);
+    if (!roomId) return;
+    const url = `${window.location.origin}?room=${roomId}`;
+    const showCopyResult = (text: string) => {
+      if (messageTimerRef.current) clearTimeout(messageTimerRef.current);
+      setMessage(text);
+      messageTimerRef.current = setTimeout(() => {
+        setMessage(prev => (prev === text ? '' : prev));
+        messageTimerRef.current = null;
+      }, 2000);
+    };
+    if (!navigator.clipboard?.writeText) {
+      showCopyResult('Не удалось скопировать ссылку');
+      return;
     }
+    navigator.clipboard.writeText(url)
+      .then(() => showCopyResult('Ссылка на комнату скопирована!'))
+      .catch(() => showCopyResult('Не удалось скопировать ссылку'));
   };
 
   // 1) Баннер «переподключение» — только UX, никаких emit.
@@ -588,8 +606,6 @@ const Game: React.FC = () => {
           <button onClick={() => setShowSettings(true)} className="flat-btn" style={styles.textBtn} title="Настройки игры">⚙️ Настройки</button>
           <button onClick={() => setShowRules(true)} className="flat-btn" style={styles.textBtn} title="Правила игры">📖 Правила</button>
         </div>
-
-        {message && <p style={{ color: 'var(--timer-low)', marginTop: 16, fontSize: 14 }}>{message}</p>}
       </div>
 
       {/* ═══════════════════════════════════════════════ */}
@@ -701,7 +717,7 @@ const Game: React.FC = () => {
               <div style={styles.roomBadge}>
                 <strong style={styles.roomBadgeCode}>{roomId}</strong>
                 {gameState?.isPrivate && <span style={styles.lockIcon}>🔒</span>}
-                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку" aria-label="Скопировать код комнаты">📋</button>
+                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку на комнату" aria-label="Скопировать ссылку на комнату">📋</button>
               </div>
             )}
           </header>
@@ -717,7 +733,7 @@ const Game: React.FC = () => {
                 : `${gameState.myNick} vs ${gameState.myColor === 'red' ? gameState.nickBlack : gameState.nickRed}`}
             </span>
           </div>
-          {seriesStatusText && <div style={styles.score}>{seriesStatusText}</div>}
+          {seriesStatusText && <div style={styles.score} role="status" aria-live="polite">{seriesStatusText}</div>}
           <div style={styles.mobileGameLayout}>
             {!isSpectator && (
               <details style={styles.mobileChatCollapsed}>
@@ -753,13 +769,13 @@ const Game: React.FC = () => {
             </div>
             {gameState.status === 'playing' && !isSpectator && (
               <div style={{ textAlign: 'center' }}>
-                <p style={styles.turnIndicator}>{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
+                <p style={styles.turnIndicator} role="status" aria-live="polite">{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
                 <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
               </div>
             )}
             {showGameOverBlock && (
               <div style={styles.gameOverBlock}>
-                <p style={styles.message}>{personalGameOver ?? 'Серия завершена.'}</p>
+                <p style={styles.message} role="status" aria-live="polite">{personalGameOver ?? 'Серия завершена.'}</p>
                 {canRestart && (
                   <button onClick={handleRestartRound} style={styles.actionBtn}>
                     {roundActionLabel}
@@ -770,7 +786,7 @@ const Game: React.FC = () => {
                     {newSeriesLabel}
                   </button>
                 )}
-                {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }}>Ожидание соперника…</p>}
+                {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }} role="status" aria-live="polite">Ожидание соперника…</p>}
               </div>
             )}
             <div style={styles.mobileButtonRow}>
@@ -826,7 +842,7 @@ const Game: React.FC = () => {
                 <span style={styles.roomBadgeLabel}>Комната</span>
                 <strong style={styles.roomBadgeCode}>{roomId}</strong>
                 {gameState?.isPrivate && <span style={styles.lockIcon}>🔒</span>}
-                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку" aria-label="Скопировать код комнаты">📋</button>
+                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку на комнату" aria-label="Скопировать ссылку на комнату">📋</button>
               </div>
             )}
           </header>
@@ -842,10 +858,10 @@ const Game: React.FC = () => {
                 : `${gameState.myNick} vs ${gameState.myColor === 'red' ? gameState.nickBlack : gameState.nickRed}`}
             </span>
           </div>
-          {seriesStatusText && <div style={styles.score}>{seriesStatusText}</div>}
+          {seriesStatusText && <div style={styles.score} role="status" aria-live="polite">{seriesStatusText}</div>}
           {gameState.status === 'playing' && !isSpectator && (
             <div style={{ marginBottom: 4, textAlign: 'center' }}>
-              <p style={styles.turnIndicator}>{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
+              <p style={styles.turnIndicator} role="status" aria-live="polite">{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
               <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
             </div>
           )}
@@ -880,7 +896,7 @@ const Game: React.FC = () => {
               </div>
               {showGameOverBlock && (
                 <div style={styles.gameOverBlock}>
-                  <p style={styles.message}>{personalGameOver ?? 'Серия завершена.'}</p>
+                  <p style={styles.message} role="status" aria-live="polite">{personalGameOver ?? 'Серия завершена.'}</p>
                   {canRestart && (
                     <button onClick={handleRestartRound} style={styles.actionBtn}>
                       {roundActionLabel}
@@ -891,7 +907,7 @@ const Game: React.FC = () => {
                       {newSeriesLabel}
                     </button>
                   )}
-                  {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }}>Ожидание соперника…</p>}
+                  {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }} role="status" aria-live="polite">Ожидание соперника…</p>}
                 </div>
               )}
               <div style={styles.buttonRow}>
@@ -940,6 +956,11 @@ const Game: React.FC = () => {
         <Onboarding onFinish={() => setShowOnboarding(false)} />
       )}
       {content}
+      {message && (
+        <div style={styles.toast} role="status" aria-live="polite">
+          {message}
+        </div>
+      )}
       {showTutorial && <TutorialGame onClose={() => setShowTutorial(false)} />}
       {showBotGame && <BotGame difficulty={botDifficulty} onClose={() => setShowBotGame(false)} />}
       {showPuzzles && puzzleDifficulty === null && (
@@ -970,7 +991,7 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
     minHeight: '100dvh',
     boxSizing: 'border-box',
-    padding: '20px',
+    padding: 'clamp(10px, 3vw, 20px)',
     overflow: 'auto',
     fontFamily: '"Inter", sans-serif',
   },
@@ -982,9 +1003,10 @@ const styles: Record<string, React.CSSProperties> = {
     backdropFilter: 'blur(24px)',
     WebkitBackdropFilter: 'blur(24px)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
-    padding: '40px 32px',
+    padding: 'clamp(22px, 5vw, 40px) clamp(14px, 4vw, 32px)',
     maxWidth: '520px',
     width: '100%',
+    boxSizing: 'border-box',
     textAlign: 'center',
   },
   lobbySection: {
@@ -1016,12 +1038,13 @@ const styles: Record<string, React.CSSProperties> = {
   },
   joinRow: {
     display: 'grid',
-    gridTemplateColumns: '1fr 1fr',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))',
     gap: '8px',
     marginTop: '4px',
   },
   joinBtn: {
     padding: '12px 14px',
+    minHeight: '44px',
     fontSize: '13px',
     fontWeight: 500,
     border: '1px solid var(--border)',
@@ -1077,7 +1100,8 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--secondary-text)',
   },
   trainingActionBtn: {
-    padding: '8px 16px',
+    padding: '10px 16px',
+    minHeight: '44px',
     fontSize: '12px',
     fontWeight: 600,
     border: 'none',
@@ -1095,8 +1119,8 @@ const styles: Record<string, React.CSSProperties> = {
     flexShrink: 0,
   },
   botDiffBtn: {
-    width: '40px',
-    height: '40px',
+    width: '44px',
+    height: '44px',
     borderRadius: '10px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',
@@ -1114,10 +1138,10 @@ const styles: Record<string, React.CSSProperties> = {
     flexWrap: 'wrap' as const,
   },
   title: {
-    fontSize: '56px',
+    fontSize: 'clamp(38px, 11vw, 56px)',
     margin: '0 0 8px',
     fontWeight: 200,
-    letterSpacing: '6px',
+    letterSpacing: 'clamp(3px, 1.2vw, 6px)',
     background: 'linear-gradient(135deg, #e8a5c0, #7ee8c7)',
     WebkitBackgroundClip: 'text',
     WebkitTextFillColor: 'transparent',
@@ -1126,8 +1150,8 @@ const styles: Record<string, React.CSSProperties> = {
   subtitle: {
     fontSize: '12px',
     color: 'var(--secondary-text)',
-    marginBottom: '36px',
-    letterSpacing: '4px',
+    marginBottom: 'clamp(20px, 5vw, 36px)',
+    letterSpacing: 'clamp(2px, 0.8vw, 4px)',
     textTransform: 'uppercase',
     fontWeight: 400,
   },
@@ -1167,6 +1191,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   secondaryBtn: {
     padding: '14px 28px',
+    minHeight: '44px',
     fontSize: '14px',
     fontWeight: 500,
     border: '1px solid var(--border)',
@@ -1253,6 +1278,10 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     fontFamily: '"Inter", sans-serif',
     transition: 'color 0.2s',
+    padding: '10px 8px',
+    minHeight: '44px',
+    display: 'inline-flex',
+    alignItems: 'center',
   },
   centered: {
     display: 'flex',
@@ -1267,7 +1296,7 @@ const styles: Record<string, React.CSSProperties> = {
   gameContainer: {
     display: 'flex',
     flexDirection: 'column',
-    height: '100vh',
+    height: '100dvh',
     overflow: 'hidden',
     color: 'var(--text)',
     fontFamily: '"Inter", "Segoe UI", sans-serif',
@@ -1276,7 +1305,8 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: '16px 20px',
+    gap: '8px',
+    padding: 'clamp(10px, 2.5vw, 16px) clamp(10px, 3vw, 20px)',
     borderBottom: '1px solid var(--border)',
     marginBottom: '6px',
   },
@@ -1293,8 +1323,8 @@ const styles: Record<string, React.CSSProperties> = {
   roomBadge: {
     display: 'flex',
     alignItems: 'center',
-    gap: '10px',
-    padding: '8px 14px',
+    gap: '6px',
+    padding: '6px 10px',
     background: 'rgba(255,255,255,0.04)',
     border: '1px solid var(--border)',
     borderRadius: '12px',
@@ -1316,9 +1346,14 @@ const styles: Record<string, React.CSSProperties> = {
   copyBtn: {
     background: 'none',
     border: 'none',
-    fontSize: '16px',
+    fontSize: '18px',
     cursor: 'pointer',
-    padding: '0 4px',
+    padding: 0,
+    minWidth: '44px',
+    minHeight: '44px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
     color: 'var(--secondary-text)',
     transition: 'transform 0.15s, color 0.15s',
   },
@@ -1335,10 +1370,13 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     justifyContent: 'center',
     alignItems: 'center',
+    flexWrap: 'wrap',
     marginBottom: '10px',
+    padding: '0 8px',
     fontSize: '12px',
     color: 'var(--secondary-text)',
     gap: '4px',
+    textAlign: 'center',
   },
   score: {
     fontSize: '15px',
@@ -1359,20 +1397,22 @@ const styles: Record<string, React.CSSProperties> = {
   },
   gameLayoutDesktop: {
     display: 'grid',
-    gridTemplateColumns: 'minmax(340px, 1fr) minmax(auto, 560px) minmax(340px, 1fr)',
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(408px, auto) minmax(0, 1fr)',
     alignItems: 'start',
     gap: '0',
     flex: 1,
-    padding: '0 24px 24px',
+    padding: '0 clamp(12px, 2vw, 24px) clamp(12px, 2vw, 24px)',
     overflow: 'hidden',
     width: '100%',
+    boxSizing: 'border-box',
   },
   chatColumn: {
     width: '100%',
     maxWidth: '360px',
     height: '70vh',
     justifySelf: 'end',
-    marginRight: '24px',
+    paddingRight: '24px',
+    boxSizing: 'border-box',
   },
   centerColumnDesktop: {
     display: 'flex',
@@ -1381,6 +1421,7 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '14px',
     gridColumn: '2 / 3',
     justifySelf: 'center',
+    minWidth: 0,
   },
   centerColumn: {
     display: 'flex',
@@ -1413,6 +1454,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   actionBtn: {
     padding: '10px 20px',
+    minHeight: '44px',
     fontSize: '13px',
     fontWeight: 600,
     //border: 'none',
@@ -1439,16 +1481,19 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     margin: '0 auto',
+    width: '100%',
+    maxWidth: '408px',
   },
   modal: {
     background: 'var(--modal-bg)',
     borderRadius: '24px',
     maxWidth: '480px',
-    width: '90%',
+    width: 'min(480px, calc(100% - 20px))',
+    boxSizing: 'border-box',
     border: '1px solid var(--border)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
     overflow: 'hidden',
-    padding: '24px',
+    padding: 'clamp(16px, 4vw, 24px)',
     backdropFilter: 'blur(24px)', WebkitBackdropFilter: 'blur(24px)',
   },
   mobileChatToggle: {
@@ -1477,7 +1522,7 @@ const styles: Record<string, React.CSSProperties> = {
   mobileGameContainer: {
     display: 'flex',
     flexDirection: 'column',
-    height: '100vh',
+    height: '100dvh',
     overflow: 'hidden',
     color: 'var(--text)',
     fontFamily: '"Inter", "Segoe UI", sans-serif',
@@ -1489,7 +1534,8 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'flex-start',
     gap: '12px',
     flex: 1,
-    padding: '0 12px 12px',
+    minWidth: 0,
+    padding: '0 8px calc(12px + env(safe-area-inset-bottom))',
     overflow: 'auto',
   },
   mobileBoardArea: {
@@ -1497,12 +1543,14 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     width: '100%',
-    overflowX: 'auto',
+    maxWidth: '408px',
+    overflow: 'hidden',
     justifyContent: 'center',
   },
   mobileBoardScale: {
-    transform: 'scale(0.85)',
-    transformOrigin: 'center center',
+    width: '100%',
+    display: 'flex',
+    justifyContent: 'center',
   },
   mobileButtonRow: {
     display: 'flex',
@@ -1583,8 +1631,9 @@ const styles: Record<string, React.CSSProperties> = {
     background: 'var(--modal-bg)',
     borderRadius: '24px',
     maxWidth: '380px',
-    width: '90%',
-    padding: '28px',
+    width: 'min(380px, calc(100% - 20px))',
+    boxSizing: 'border-box',
+    padding: 'clamp(18px, 5vw, 28px)',
     border: '1px solid var(--border)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
     backdropFilter: 'blur(24px)', WebkitBackdropFilter: 'blur(24px)',
@@ -1620,6 +1669,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   joinModalBtnCancel: {
     padding: '12px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'transparent',
@@ -1631,6 +1681,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   joinModalBtnConfirm: {
     padding: '12px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',
@@ -1656,6 +1707,26 @@ const styles: Record<string, React.CSSProperties> = {
     zIndex: 5000,
     backdropFilter: 'blur(10px)',
     WebkitBackdropFilter: 'blur(10px)',
+  },
+  toast: {
+    position: 'fixed',
+    left: '50%',
+    bottom: 'calc(16px + env(safe-area-inset-bottom))',
+    transform: 'translateX(-50%)',
+    zIndex: 4000,
+    maxWidth: 'min(90vw, 420px)',
+    padding: '12px 18px',
+    borderRadius: '14px',
+    background: 'var(--modal-bg)',
+    color: 'var(--text)',
+    border: '1px solid var(--border)',
+    boxShadow: '0 12px 36px rgba(0,0,0,0.35)',
+    fontSize: '13px',
+    fontWeight: 600,
+    textAlign: 'center',
+    pointerEvents: 'none',
+    backdropFilter: 'blur(16px)',
+    WebkitBackdropFilter: 'blur(16px)',
   },
   spectatorBadge: {
     padding: '4px 10px',

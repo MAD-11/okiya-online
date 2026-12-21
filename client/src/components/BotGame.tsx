@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import Board from './Board';
 import Timer from './Timer';
 import LastPickedTile from './LastPickedTile';
@@ -8,6 +8,7 @@ import { Tile, Board as BoardType, GameStatus } from '../types/game';
 import { playMoveSound, playWinSound, playLoseSound, playDrawSound, initAudio } from '../utils/sound';
 import { useTheme } from '../contexts/ThemeContext';
 import ConfirmDialog from './ConfirmDialog';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface BotGameProps {
   onClose: () => void;
@@ -35,6 +36,8 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
   const [gameOver, setGameOver] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
   const [turnStartedAt, setTurnStartedAt] = useState(Date.now());
+  const containerRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
   const playerColor: 'red' | 'black' = 'red';
   const botColor: 'red' | 'black' = 'black';
@@ -155,6 +158,8 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
   const handleExit = () => setConfirmExitOpen(true);
   const confirmExit = () => { setConfirmExitOpen(false); onClose(); };
 
+  useModalA11y(containerRef, handleExit);
+
   const validMovesForDisplay = (() => {
     if (currentPlayer !== playerColor || status !== 'playing' || gameOver) {
       return Array(4).fill(null).map(() => Array(4).fill(false));
@@ -166,9 +171,16 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
   })();
 
   return (
-    <div style={styles.container}>
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      style={{ ...styles.container, outline: 'none' }}
+    >
       <header style={styles.header}>
-        <h2 style={styles.title}>🤖 Игра с ботом — {difficultyLabel[difficulty]}</h2>
+        <h2 id={titleId} style={styles.title}>🤖 Игра с ботом — {difficultyLabel[difficulty]}</h2>
         <button onClick={handleExit} style={styles.closeBtn} aria-label="Закрыть игру с ботом">✕</button>
       </header>
       <div style={styles.statusBar}>
@@ -192,14 +204,19 @@ const BotGame: React.FC<BotGameProps> = ({ onClose, difficulty }) => {
         <div style={styles.infoPanel}>
           {status === 'playing' && (
             <div style={styles.turnInfo}>
-              <p>{currentPlayer === playerColor ? '☀️ Ваш ход' : '🌙 Ход бота...'}</p>
+              <p role="status" aria-live="polite">
+                {currentPlayer === playerColor ? '☀️ Ваш ход' : '🌙 Ход бота...'}
+              </p>
               {currentPlayer === playerColor && <Timer turnStartedAt={turnStartedAt} turnDuration={TURN_DURATION} />}
               {waitingBot && <p style={{ fontSize: 13 }}>Бот думает...</p>}
+              {message && (
+                <p style={styles.statusMessage} role="status" aria-live="polite">{message}</p>
+              )}
             </div>
           )}
           {gameOver && (
             <div style={styles.gameOverPanel}>
-              <p style={styles.message}>{message}</p>
+              <p style={styles.message} role="status" aria-live="polite">{message}</p>
               <button onClick={resetGame} style={styles.playAgainBtn}>Сыграть ещё</button>
             </div>
           )}
@@ -247,7 +264,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   title: {
     margin: 0,
-    fontSize: '22px',
+    fontSize: 'clamp(17px, 4.5vw, 22px)',
     fontWeight: 600,
     color: 'var(--text)',
     letterSpacing: '0.5px',
@@ -259,8 +276,11 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     color: 'var(--secondary-text)',
     padding: '4px 8px',
+    minWidth: '44px',
+    minHeight: '44px',
     borderRadius: '8px',
     transition: 'all 0.2s',
+    flexShrink: 0,
   },
   statusBar: {
     textAlign: 'center',
@@ -279,23 +299,34 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: '24px 20px',
-    gap: '24px',
+    padding: 'clamp(14px, 4vw, 24px) clamp(10px, 4vw, 20px)',
+    gap: 'clamp(14px, 4vw, 24px)',
+    boxSizing: 'border-box',
+    width: '100%',
   },
   boardWrapper: {
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
+    width: '100%',
+    maxWidth: '408px',
   },
   infoPanel: {
     textAlign: 'center',
-    minWidth: '260px',
+    minWidth: 'min(260px, 100%)',
+    maxWidth: '420px',
   },
   turnInfo: {
     marginBottom: '16px',
     color: 'var(--text)',
     fontSize: '14px',
     letterSpacing: '1px',
+  },
+  statusMessage: {
+    margin: '8px 0 0',
+    fontSize: '13px',
+    fontWeight: 600,
+    color: 'var(--accent)',
   },
   gameOverPanel: {
     marginBottom: '16px',
@@ -314,6 +345,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   playAgainBtn: {
     padding: '12px 28px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',
@@ -332,6 +364,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   resetBtn: {
     padding: '11px 22px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',
@@ -343,6 +376,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   exitBtn: {
     padding: '11px 22px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',

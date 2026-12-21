@@ -16,10 +16,12 @@ const RulesModal: React.FC<RulesModalProps> = ({ onClose, onStartTutorial }) => 
     return (
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(4, minmax(55px, 65px))',
+        gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
         gap: '6px',
         justifyContent: 'center',
-        margin: '12px 0',
+        width: '100%',
+        maxWidth: '320px',
+        margin: '12px auto',
       }}>
         {boardData.map((row, r) =>
           row.map((cell, c) => {
@@ -181,7 +183,7 @@ const RulesModal: React.FC<RulesModalProps> = ({ onClose, onStartTutorial }) => 
           <button onClick={onClose} style={styles.closeBtn}>Закрыть</button>
           {onStartTutorial && (
             <button onClick={onStartTutorial} style={styles.tutorialBtn}>
-              🎓 Пройти обучающий курс (скоро)
+              🎓 Пройти обучающий курс
             </button>
           )}
         </div>
@@ -207,12 +209,13 @@ const styles: Record<string, React.CSSProperties> = {
     background: 'var(--modal-bg)',
     borderRadius: '24px',
     maxWidth: '700px',
-    width: '90%',
-    height: 'min(85vh, 720px)',
+    width: 'min(700px, calc(100% - 20px))',
+    boxSizing: 'border-box',
+    height: 'min(85dvh, 720px)',
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
-    padding: '28px',
+    padding: 'clamp(16px, 4vw, 28px)',
     border: '1px solid var(--border)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
     backdropFilter: 'blur(24px)',
@@ -240,6 +243,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   tab: {
     padding: '9px 16px',
+    minHeight: '44px',
     background: 'transparent',
     border: '1px solid var(--border)',
     borderRadius: '12px',
@@ -278,6 +282,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   closeBtn: {
     padding: '11px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',
@@ -289,6 +294,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   tutorialBtn: {
     padding: '11px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',

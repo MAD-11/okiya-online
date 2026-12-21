@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import Board from './Board';
 import LastPickedTile from './LastPickedTile';
 import { initBoard, isValidMove, checkWin } from '../game/gameLogic';
 import { Tile, Board as BoardType } from '../types/game';
 import { playMoveSound, playWinSound } from '../utils/sound';
 import { useTheme } from '../contexts/ThemeContext';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface TutorialStep {
   id: number;
@@ -28,6 +29,9 @@ const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [showHint, setShowHint] = useState(false);
   const [completed, setCompleted] = useState(false);
   const { skin } = useTheme();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(containerRef, onClose);
   
   const steps: TutorialStep[] = [
     {
@@ -204,53 +208,67 @@ const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   if (!currentStep) return null;
-  if (completed) {
-    return (
-      <div style={styles.container}>
-        <div style={styles.completed}>
-          <h2>🎉 Обучение завершено!</h2>
-          <button onClick={onClose} style={styles.exitBtn}>Выйти в меню</button>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <div style={styles.container}>
-      <div style={styles.header}>
-        <h2 style={styles.title}>🎓 Обучение: {currentStep.title}</h2>
-        <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть обучение">✕</button>
-      </div>
-      <div style={styles.content}>
-        <div style={styles.description}>
-          <p>{currentStep.description}</p>
-          <button onClick={() => setShowHint(!showHint)} style={styles.hintBtn}>💡 Подсказка</button>
-          {showHint && <p style={styles.hintText}>{currentStep.hint}</p>}
-          {message && <p style={styles.message}>{message}</p>}
-        </div>
-        <div style={styles.boardArea}>
-          <Board
-            board={board}
-            validMoves={highlightMoves}
-            onClick={handleCellClick}
-            currentPlayer={currentPlayer}
-            myColor={currentPlayer}
-            lastMove={null}
-            hostSkin={skin}
-            guestSkin={skin}
-            shake={false}
-          />
-          <LastPickedTile tile={lastPickedTile} />
-        </div>
-        <div style={styles.progress}>
-          <span>Шаг {stepIndex + 1} из {steps.length}</span>
-          <progress value={stepIndex + 1} max={steps.length} style={styles.progressBar} />
-        </div>
-        <div style={styles.buttons}>
-          <button onClick={resetTutorial} style={styles.resetBtn}>Начать заново</button>
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      style={{ ...styles.container, outline: 'none' }}
+    >
+      {completed ? (
+        <div style={styles.completed}>
+          <h2 id={titleId}>🎉 Обучение завершено!</h2>
+          <p style={styles.completedText}>{message}</p>
           <button onClick={onClose} style={styles.exitBtn}>Выйти в меню</button>
         </div>
-      </div>
+      ) : (
+        <>
+          <div style={styles.header}>
+            <h2 id={titleId} style={styles.title}>🎓 Обучение: {currentStep.title}</h2>
+            <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть обучение">✕</button>
+          </div>
+          <div style={styles.content}>
+            <div style={styles.description}>
+              <p>{currentStep.description}</p>
+              <button onClick={() => setShowHint(!showHint)} style={styles.hintBtn} aria-expanded={showHint}>
+                💡 Подсказка
+              </button>
+              {showHint && <p style={styles.hintText} role="status" aria-live="polite">{currentStep.hint}</p>}
+              {message && <p style={styles.message} role="status" aria-live="polite">{message}</p>}
+            </div>
+            <div style={styles.boardArea}>
+              <Board
+                board={board}
+                validMoves={highlightMoves}
+                onClick={handleCellClick}
+                currentPlayer={currentPlayer}
+                myColor={currentPlayer}
+                lastMove={null}
+                hostSkin={skin}
+                guestSkin={skin}
+                shake={false}
+              />
+              <LastPickedTile tile={lastPickedTile} />
+            </div>
+            <div style={styles.progress}>
+              <span>Шаг {stepIndex + 1} из {steps.length}</span>
+              <progress
+                value={stepIndex + 1}
+                max={steps.length}
+                style={styles.progressBar}
+                aria-label={`Шаг ${stepIndex + 1} из ${steps.length}`}
+              />
+            </div>
+            <div style={styles.buttons}>
+              <button onClick={resetTutorial} style={styles.resetBtn}>Начать заново</button>
+              <button onClick={onClose} style={styles.exitBtn}>Выйти в меню</button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -274,7 +292,8 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: '20px 24px',
+    gap: '8px',
+    padding: 'clamp(12px, 3vw, 20px) clamp(12px, 4vw, 24px)',
     background: 'var(--card-bg)',
     borderBottom: '1px solid var(--border)',
     backdropFilter: 'blur(20px)',
@@ -282,7 +301,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   title: {
     margin: 0,
-    fontSize: '22px',
+    fontSize: 'clamp(16px, 4.5vw, 22px)',
     fontWeight: 600,
     color: 'var(--text)',
     letterSpacing: '0.5px',
@@ -294,8 +313,11 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     color: 'var(--secondary-text)',
     padding: '4px 8px',
+    minWidth: '44px',
+    minHeight: '44px',
     borderRadius: '8px',
     transition: 'all 0.2s',
+    flexShrink: 0,
   },
   content: {
     flex: 1,
@@ -303,19 +325,22 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: '24px 20px',
+    padding: 'clamp(14px, 4vw, 24px) clamp(10px, 4vw, 20px)',
     maxWidth: '760px',
     margin: '0 auto',
     width: '100%',
+    boxSizing: 'border-box',
   },
   description: {
     maxWidth: '620px',
+    width: '100%',
+    boxSizing: 'border-box',
     textAlign: 'center',
-    marginBottom: '24px',
+    marginBottom: 'clamp(14px, 4vw, 24px)',
     color: 'var(--text)',
-    fontSize: '15px',
+    fontSize: '14px',
     lineHeight: 1.6,
-    padding: '20px 24px',
+    padding: 'clamp(14px, 4vw, 20px) clamp(14px, 4vw, 24px)',
     background: 'var(--card-bg)',
     borderRadius: '16px',
     border: '1px solid var(--border)',
@@ -327,6 +352,7 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid var(--border)',
     borderRadius: '12px',
     padding: '8px 16px',
+    minHeight: '44px',
     marginTop: '12px',
     cursor: 'pointer',
     color: 'var(--text)',
@@ -352,19 +378,26 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '14px',
   },
   boardArea: {
-    marginBottom: '24px',
+    marginBottom: 'clamp(14px, 4vw, 24px)',
+    width: '100%',
+    maxWidth: '408px',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
   },
   progress: {
     display: 'flex',
     alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
     gap: '14px',
-    marginBottom: '24px',
+    marginBottom: 'clamp(14px, 4vw, 24px)',
     color: 'var(--secondary-text)',
     fontSize: '13px',
     letterSpacing: '1px',
   },
   progressBar: {
-    width: '200px',
+    width: 'min(200px, 100%)',
     height: '6px',
     borderRadius: '3px',
     appearance: 'none',
@@ -380,6 +413,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   resetBtn: {
     padding: '11px 22px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'rgba(255,255,255,0.03)',
@@ -391,6 +425,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   exitBtn: {
     padding: '11px 22px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',
@@ -403,7 +438,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   completed: {
     textAlign: 'center',
-    padding: '48px 32px',
+    padding: 'clamp(28px, 7vw, 48px) clamp(18px, 5vw, 32px)',
     background: 'var(--card-bg)',
     borderRadius: '24px',
     border: '1px solid var(--border)',
@@ -411,6 +446,14 @@ const styles: Record<string, React.CSSProperties> = {
     WebkitBackdropFilter: 'blur(20px)',
     margin: 'auto',
     maxWidth: '420px',
+    width: 'calc(100% - 32px)',
+    boxSizing: 'border-box',
+  },
+  completedText: {
+    margin: '0 0 20px',
+    color: 'var(--secondary-text)',
+    fontSize: '14px',
+    lineHeight: 1.6,
   },
 };
 
