@@ -206,7 +206,7 @@ npm run build         # tsc + vite build (проверка типов и сбо�
 
 1. **Server (Node 20)** — типы, тесты с покрытием, Redis service
 2. **Server (Node 22)** — то же
-3. **Client (Node 20)** — типы, production build
+3. **Client (Node 20)** — типы, тесты (Vitest), production build
 4. **Client (Node 22)** — то же
 
 Все 4 проверки должны быть зелёными перед мержем PR в `stable-version`.
