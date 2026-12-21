@@ -46,9 +46,11 @@ const styles: Record<string, React.CSSProperties> = {
   },
   dialog: {
     background: 'var(--modal-bg)',
-    padding: '28px',
+    padding: 'clamp(20px, 6vw, 28px)',
     borderRadius: '20px',
-    maxWidth: '340px', width: '90%',
+    maxWidth: '340px',
+    width: 'min(340px, calc(100% - 32px))',
+    boxSizing: 'border-box',
     textAlign: 'center',
     border: '1px solid var(--border)',
     boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
@@ -56,9 +58,10 @@ const styles: Record<string, React.CSSProperties> = {
   },
   title: { margin: '0 0 12px', fontSize: '20px', color: 'var(--text)', fontWeight: 600 },
   message: { margin: '0 0 24px', fontSize: '14px', color: 'var(--secondary-text)', lineHeight: 1.5 },
-  buttons: { display: 'flex', gap: '12px', justifyContent: 'center' },
+  buttons: { display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' },
   cancelBtn: {
     padding: '10px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: '1px solid var(--border)',
     background: 'transparent',
@@ -69,6 +72,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   confirmBtn: {
     padding: '10px 24px',
+    minHeight: '44px',
     borderRadius: '12px',
     border: 'none',
     background: 'var(--btn-bg)',

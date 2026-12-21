@@ -102,10 +102,11 @@ const styles: Record<string, React.CSSProperties> = {
   container: {
     background: 'var(--modal-bg)',
     borderRadius: '24px',
-    padding: '24px',
+    padding: 'clamp(16px, 4vw, 24px)',
     maxWidth: '460px',
-    width: '90%',
-    maxHeight: '70vh',
+    width: 'min(460px, calc(100% - 20px))',
+    boxSizing: 'border-box',
+    maxHeight: '70dvh',
     overflowY: 'auto',
     color: 'var(--text)',
     border: '1px solid var(--border)',
@@ -126,6 +127,8 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid var(--border)',
     borderRadius: '10px',
     padding: '6px 12px',
+    minHeight: '44px',
+    minWidth: '44px',
     fontSize: '14px',
     cursor: 'pointer',
     color: 'var(--text)',
@@ -138,6 +141,8 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     color: 'var(--secondary-text)',
     padding: '4px',
+    minWidth: '44px',
+    minHeight: '44px',
   },
   list: { display: 'flex', flexDirection: 'column', gap: '8px' },
   empty: {
@@ -177,6 +182,7 @@ const styles: Record<string, React.CSSProperties> = {
   players: { fontSize: '12px', color: 'var(--secondary-text)' },
   joinBtn: {
     padding: '8px 18px',
+    minHeight: '44px',
     borderRadius: '10px',
     border: 'none',
     background: 'var(--btn-bg)',
@@ -189,6 +195,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   spectateBtn: {
     padding: '8px 14px',
+    minHeight: '44px',
     borderRadius: '10px',
     border: '1px solid rgba(232,165,192,0.5)',
     background: 'rgba(232,165,192,0.12)',
