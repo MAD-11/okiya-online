@@ -146,17 +146,18 @@ const Chat: React.FC<ChatProps> = ({
             onChange={handleInputChange}
             onKeyDown={e => e.key === 'Enter' && handleSend()}
             placeholder="Сообщение..."
+            aria-label="Сообщение в чат"
             maxLength={MAX_MESSAGE_LENGTH}
             style={styles.input}
           />
-          <button onClick={handleSend} style={styles.sendBtn}>↑</button>
+          <button onClick={handleSend} style={styles.sendBtn} aria-label="Отправить сообщение" title="Отправить">↑</button>
         </div>
       ) : (
         <div style={styles.readOnlyFooter}>Вы смотрите как зритель</div>
       )}
 
       {opponentTyping && !readOnly && (
-        <div style={styles.typingIndicator}>Соперник печатает...</div>
+        <div style={styles.typingIndicator} role="status" aria-live="polite">Соперник печатает...</div>
       )}
     </div>
   );

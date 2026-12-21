@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface RulesModalProps {
   onClose: () => void;
@@ -7,6 +8,9 @@ interface RulesModalProps {
 
 const RulesModal: React.FC<RulesModalProps> = ({ onClose, onStartTutorial }) => {
   const [activeTab, setActiveTab] = useState<'rules' | 'moves' | 'win' | 'block'>('rules');
+  const modalRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(modalRef, onClose);
 
   const renderBoardIllustration = (boardData: string[][], highlight?: [number, number][]) => {
     return (
@@ -75,17 +79,25 @@ const RulesModal: React.FC<RulesModalProps> = ({ onClose, onStartTutorial }) => 
 
   return (
     <div style={styles.overlay} onClick={onClose}>
-      <div style={styles.modal} onClick={e => e.stopPropagation()}>
-        <h2 style={styles.title}>📖 Правила игры</h2>
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={{ ...styles.modal, outline: 'none' }}
+        onClick={e => e.stopPropagation()}
+      >
+        <h2 id={titleId} style={styles.title}>📖 Правила игры</h2>
 
-        <div style={styles.tabs}>
-          <button onClick={() => setActiveTab('rules')} style={{ ...styles.tab, ...(activeTab === 'rules' ? styles.activeTab : {}) }}>📜 Правила</button>
-          <button onClick={() => setActiveTab('moves')} style={{ ...styles.tab, ...(activeTab === 'moves' ? styles.activeTab : {}) }}>🎲 Ходы</button>
-          <button onClick={() => setActiveTab('win')} style={{ ...styles.tab, ...(activeTab === 'win' ? styles.activeTab : {}) }}>🏆 Победа</button>
-          <button onClick={() => setActiveTab('block')} style={{ ...styles.tab, ...(activeTab === 'block' ? styles.activeTab : {}) }}>🛡️ Блокировка</button>
+        <div role="tablist" aria-label="Разделы правил" style={styles.tabs}>
+          <button role="tab" aria-selected={activeTab === 'rules'} onClick={() => setActiveTab('rules')} style={{ ...styles.tab, ...(activeTab === 'rules' ? styles.activeTab : {}) }}>📜 Правила</button>
+          <button role="tab" aria-selected={activeTab === 'moves'} onClick={() => setActiveTab('moves')} style={{ ...styles.tab, ...(activeTab === 'moves' ? styles.activeTab : {}) }}>🎲 Ходы</button>
+          <button role="tab" aria-selected={activeTab === 'win'} onClick={() => setActiveTab('win')} style={{ ...styles.tab, ...(activeTab === 'win' ? styles.activeTab : {}) }}>🏆 Победа</button>
+          <button role="tab" aria-selected={activeTab === 'block'} onClick={() => setActiveTab('block')} style={{ ...styles.tab, ...(activeTab === 'block' ? styles.activeTab : {}) }}>🛡️ Блокировка</button>
         </div>
 
-        <div style={styles.content}>
+        <div role="tabpanel" style={styles.content}>
           {activeTab === 'rules' && (
             <div>
               <p><strong>🌸 Цель:</strong> выложить 4 своих камня в ряд (горизонталь, вертикаль, диагональ) или квадрат 2×2.</p>

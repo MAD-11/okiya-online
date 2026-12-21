@@ -45,6 +45,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose, onRestartOnboarding }) => 
             <button
               key={m.value}
               onClick={() => setThemeMode(m.value)}
+              aria-pressed={themeMode === m.value}
               style={{
                 ...styles.chip,
                 background: themeMode === m.value ? 'var(--btn-bg)' : 'transparent',
@@ -86,6 +87,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose, onRestartOnboarding }) => 
             <button
               key={s.value}
               onClick={() => setSkin(s.value)}
+              aria-pressed={skin === s.value}
               style={{
                 ...styles.chip,
                 background: skin === s.value ? 'var(--btn-bg)' : 'transparent',
@@ -132,8 +134,20 @@ const styles: Record<string, React.CSSProperties> = {
     letterSpacing: '0.5px',
   },
   option: { marginBottom: '24px' },
-  hiddenCheckbox: { display: 'none' },
+  hiddenCheckbox: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    padding: 0,
+    margin: -1,
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
+    opacity: 0,
+  },
   cardLabel: {
+    position: 'relative',
     display: 'flex',
     alignItems: 'center',
     gap: '14px',

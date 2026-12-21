@@ -17,6 +17,7 @@ import BotGame from './BotGame';
 import PuzzleGame from './PuzzleGame';
 import PuzzleList from './PuzzleList';
 import Onboarding from './Onboarding';
+import ModalTrap from './ModalTrap';
 import { PuzzleDifficulty } from '../types/game';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
@@ -545,6 +546,7 @@ const Game: React.FC = () => {
                 onClick={() => { setBotDifficulty('easy'); setShowBotGame(true); }}
                 style={{ ...styles.botDiffBtn, color: '#2ecc71', borderColor: 'rgba(46,204,113,0.4)' }}
                 title="Лёгкий"
+                aria-label="Игра с ботом: лёгкая сложность"
               >
                 🟢
               </button>
@@ -552,6 +554,7 @@ const Game: React.FC = () => {
                 onClick={() => { setBotDifficulty('medium'); setShowBotGame(true); }}
                 style={{ ...styles.botDiffBtn, color: 'var(--accent)', borderColor: 'rgba(232,165,192,0.4)' }}
                 title="Средний"
+                aria-label="Игра с ботом: средняя сложность"
               >
                 🟡
               </button>
@@ -559,6 +562,7 @@ const Game: React.FC = () => {
                 onClick={() => { setBotDifficulty('hard'); setShowBotGame(true); }}
                 style={{ ...styles.botDiffBtn, color: '#e74c3c', borderColor: 'rgba(231,76,60,0.4)' }}
                 title="Сложный"
+                aria-label="Игра с ботом: сложная сложность"
               >
                 🔴
               </button>
@@ -585,26 +589,26 @@ const Game: React.FC = () => {
       {/* ═══════════════════════════════════════════════ */}
       {showProfile && (
         <div style={styles.modalOverlay} onClick={() => setShowProfile(false)}>
-          <div style={styles.modal} onClick={e => e.stopPropagation()}>
+          <ModalTrap style={styles.modal} onClose={() => setShowProfile(false)} ariaLabel="Профиль игрока">
             <Profile onClose={() => setShowProfile(false)} socket={socket} playerId={playerId} />
-          </div>
+          </ModalTrap>
         </div>
       )}
       {showRoomList && (
         <div style={styles.modalOverlay} onClick={() => setShowRoomList(false)}>
-          <div style={styles.modal} onClick={e => e.stopPropagation()}>
+          <ModalTrap style={styles.modal} onClose={() => setShowRoomList(false)} ariaLabel="Открытые комнаты">
             <RoomList
               onJoin={(roomId) => { joinRoom(roomId); setShowRoomList(false); }}
               onSpectate={(roomId) => { spectateRoom(roomId); setShowRoomList(false); }}
               socket={socket}
               onClose={() => setShowRoomList(false)}
             />
-          </div>
+          </ModalTrap>
         </div>
       )}
       {showSettings && (
         <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
-          <div style={styles.modal} onClick={e => e.stopPropagation()}>
+          <ModalTrap style={styles.modal} onClose={() => setShowSettings(false)} ariaLabel="Настройки">
             <Settings
               onClose={() => setShowSettings(false)}
               onRestartOnboarding={() => {
@@ -612,13 +616,17 @@ const Game: React.FC = () => {
                 setShowOnboarding(true);
               }}
             />
-          </div>
+          </ModalTrap>
         </div>
       )}
       {showJoinModal && (
         <div style={styles.modalOverlay} onClick={() => setShowJoinModal(false)}>
-          <div style={styles.joinModal} onClick={e => e.stopPropagation()}>
-            <h3 style={styles.joinModalTitle}>Введите код комнаты</h3>
+          <ModalTrap
+            style={styles.joinModal}
+            onClose={() => setShowJoinModal(false)}
+            ariaLabelledBy="join-room-title"
+          >
+            <h3 id="join-room-title" style={styles.joinModalTitle}>Введите код комнаты</h3>
             <input
               ref={joinInputRef}
               value={joinCode}
@@ -626,13 +634,14 @@ const Game: React.FC = () => {
               onKeyDown={e => e.key === 'Enter' && joinRoom(joinCode)}
               style={styles.joinModalInput}
               placeholder="Например: A1B2"
+              aria-label="Код комнаты"
               maxLength={4}
             />
             <div style={styles.joinModalButtons}>
               <button onClick={() => setShowJoinModal(false)} style={styles.joinModalBtnCancel}>Отмена</button>
               <button onClick={() => { joinRoom(joinCode); setShowJoinModal(false); setJoinCode(''); }} style={styles.joinModalBtnConfirm}>Войти</button>
             </div>
-          </div>
+          </ModalTrap>
         </div>
       )}
       {showRules && (
@@ -679,7 +688,7 @@ const Game: React.FC = () => {
               <div style={styles.roomBadge}>
                 <strong style={styles.roomBadgeCode}>{roomId}</strong>
                 {gameState?.isPrivate && <span style={styles.lockIcon}>🔒</span>}
-                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку">📋</button>
+                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку" aria-label="Скопировать код комнаты">📋</button>
               </div>
             )}
           </header>
@@ -752,7 +761,7 @@ const Game: React.FC = () => {
           </div>
           {showSettings && (
             <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
-              <div style={styles.modal} onClick={e => e.stopPropagation()}>
+              <ModalTrap style={styles.modal} onClose={() => setShowSettings(false)} ariaLabel="Настройки">
                 <Settings
                   onClose={() => setShowSettings(false)}
                   onRestartOnboarding={() => {
@@ -760,7 +769,7 @@ const Game: React.FC = () => {
                     setShowOnboarding(true);
                   }}
                 />
-              </div>
+              </ModalTrap>
             </div>
           )}
           <ConfirmDialog
@@ -795,7 +804,7 @@ const Game: React.FC = () => {
                 <span style={styles.roomBadgeLabel}>Комната</span>
                 <strong style={styles.roomBadgeCode}>{roomId}</strong>
                 {gameState?.isPrivate && <span style={styles.lockIcon}>🔒</span>}
-                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку">📋</button>
+                <button onClick={copyRoomCode} style={styles.copyBtn} title="Скопировать ссылку" aria-label="Скопировать код комнаты">📋</button>
               </div>
             )}
           </header>
@@ -865,7 +874,7 @@ const Game: React.FC = () => {
           </div>
           {showSettings && (
             <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
-              <div style={styles.modal} onClick={e => e.stopPropagation()}>
+              <ModalTrap style={styles.modal} onClose={() => setShowSettings(false)} ariaLabel="Настройки">
                 <Settings
                   onClose={() => setShowSettings(false)}
                   onRestartOnboarding={() => {
@@ -873,7 +882,7 @@ const Game: React.FC = () => {
                     setShowOnboarding(true);
                   }}
                 />
-              </div>
+              </ModalTrap>
             </div>
           )}
           <ConfirmDialog
@@ -1141,6 +1150,7 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'all 0.2s',
   },
   privateCard: {
+    position: 'relative',
     display: 'flex',
     alignItems: 'center',
     gap: '14px',
@@ -1192,7 +1202,18 @@ const styles: Record<string, React.CSSProperties> = {
     background: '#fff',
     display: 'block',
   },
-  hiddenCheckbox: { display: 'none' },
+  hiddenCheckbox: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    padding: 0,
+    margin: -1,
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
+    opacity: 0,
+  },
   textBtn: {
     background: 'none',
     border: 'none',

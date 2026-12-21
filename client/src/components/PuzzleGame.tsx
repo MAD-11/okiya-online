@@ -147,7 +147,7 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
     <div style={styles.container}>
       <header style={styles.header}>
         <h2 style={styles.title}>🎯 {difficultyLabel[difficulty]}</h2>
-        <button onClick={onClose} style={styles.closeBtn}>✕</button>
+        <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть пазл">✕</button>
       </header>
 
       <div style={styles.content}>

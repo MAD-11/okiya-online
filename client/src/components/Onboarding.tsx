@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface OnboardingProps {
   onFinish: () => void;
@@ -27,6 +28,9 @@ const SLIDES = [
 
 const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
   const [step, setStep] = useState(0);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModalA11y(cardRef);
   const slide = SLIDES[step];
   const isLast = step === SLIDES.length - 1;
   const isFirst = step === 0;
@@ -51,7 +55,14 @@ const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
 
   return (
     <div style={styles.overlay}>
-      <div style={styles.card}>
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={{ ...styles.card, outline: 'none' }}
+      >
         <button onClick={handleSkip} className="flat-btn" style={styles.skipBtn} title="Пропустить">
           Пропустить
         </button>
@@ -64,13 +75,13 @@ const Onboarding: React.FC<OnboardingProps> = ({ onFinish }) => {
           }} />
         </div>
 
-        <h2 style={styles.title}>{slide.title}</h2>
+        <h2 id={titleId} style={styles.title}>{slide.title}</h2>
 
-        <div style={styles.textArea}>
+        <div style={styles.textArea} aria-live="polite">
           <p style={styles.text}>{slide.text}</p>
         </div>
 
-        <div style={styles.dots}>
+        <div style={styles.dots} aria-hidden="true">
           {SLIDES.map((_, i) => (
             <div
               key={i}
