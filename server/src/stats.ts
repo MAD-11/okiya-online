@@ -1,4 +1,5 @@
 import { pubClient } from './redis';
+import { logger } from './logger';
 
 interface GameResult {
   roomId: string;
@@ -106,7 +107,7 @@ export async function saveGameResult(result: GameResult): Promise<void> {
 
     await updateRatings(result);
   } catch (err) {
-    console.error('saveGameResult failed (non-critical):', err);
+    logger.error('saveGameResult failed (non-critical):', err);
   }
 }
 
@@ -121,7 +122,14 @@ export async function getPlayerStats(playerId: string): Promise<{
   try {
     const key = `okiya:stats:${playerId}`;
     const data = await withTimeout(pubClient.lrange(key, 0, 99), REDIS_TIMEOUT);
-    const games = data.map((d: string) => JSON.parse(d));
+    const games: GameResult[] = [];
+    for (const d of data) {
+      try {
+        games.push(JSON.parse(d));
+      } catch {
+        // Пропускаем повреждённую запись, не теряя всю историю игрока.
+      }
+    }
     const rating = await getPlayerRating(playerId);
     const puzzlesSolved = await getPuzzlesSolved(playerId); // ← добавить
 
@@ -141,7 +149,7 @@ export async function getPlayerStats(playerId: string): Promise<{
       history: games,
     };
   } catch (err) {
-    console.error('getPlayerStats failed:', err);
+    logger.error('getPlayerStats failed:', err);
     return {
       games: 0, wins: 0, draws: 0,
       rating: DEFAULT_RATING,
@@ -170,7 +178,7 @@ export async function recordPuzzleSolved(playerId: string): Promise<number> {
     const key = PUZZLES_SOLVED_PREFIX + playerId;
     return await withTimeout(pubClient.incr(key), REDIS_TIMEOUT);
   } catch (err) {
-    console.error('recordPuzzleSolved failed:', err);
+    logger.error('recordPuzzleSolved failed:', err);
     return 0;
   }
 }
@@ -180,7 +188,7 @@ export async function getPuzzlesSolved(playerId: string): Promise<number> {
     const val = await withTimeout(pubClient.get(PUZZLES_SOLVED_PREFIX + playerId), REDIS_TIMEOUT);
     return val ? parseInt(val, 10) : 0;
   } catch (err) {
-    console.error('getPuzzlesSolved failed:', err);
+    logger.error('getPuzzlesSolved failed:', err);
     return 0;
   }
 }
@@ -198,7 +206,7 @@ export async function storeActivePuzzle(
       REDIS_TIMEOUT,
     );
   } catch (err) {
-    console.error('storeActivePuzzle failed:', err);
+    logger.error('storeActivePuzzle failed:', err);
   }
 }
 
@@ -214,7 +222,7 @@ export async function peekActivePuzzle(
     if (stored.playerId !== playerId) return null;
     return stored.puzzle;
   } catch (err) {
-    console.error('peekActivePuzzle failed:', err);
+    logger.error('peekActivePuzzle failed:', err);
     return null;
   }
 }
@@ -245,7 +253,7 @@ export async function consumeActivePuzzle(
     const stored: StoredPuzzle = JSON.parse(raw);
     return stored.puzzle;
   } catch (err) {
-    console.error('consumeActivePuzzle failed:', err);
+    logger.error('consumeActivePuzzle failed:', err);
     return null;
   }
 }

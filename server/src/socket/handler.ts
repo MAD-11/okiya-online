@@ -63,6 +63,21 @@ const moveRateLimits = new Map<string, number[]>();
 const chatRateLimits = new Map<string, number[]>();
 const analyzeRateLimits = new Map<string, number[]>();
 
+// Дополнительные лимиты на тяжёлые/неигровые запросы к Redis.
+type ActionRate = 'profile' | 'puzzleRequest' | 'puzzleSolved' | 'replayGet';
+const ACTION_RATE_RULES: Record<ActionRate, { windowMs: number; max: number }> = {
+  profile: { windowMs: 60_000, max: 30 },
+  puzzleRequest: { windowMs: 60_000, max: 20 },
+  puzzleSolved: { windowMs: 60_000, max: 30 },
+  replayGet: { windowMs: 60_000, max: 20 },
+};
+const actionRateLimits: Record<ActionRate, Map<string, number[]>> = {
+  profile: new Map(),
+  puzzleRequest: new Map(),
+  puzzleSolved: new Map(),
+  replayGet: new Map(),
+};
+
 // ============================================================
 // EXPORTS FOR INDEX.TS
 // ============================================================
@@ -114,15 +129,39 @@ function checkAnalyzeRate(socketId: string): boolean {
   return true;
 }
 
+function checkActionRate(socketId: string, action: ActionRate): boolean {
+  const { windowMs, max } = ACTION_RATE_RULES[action];
+  const store = actionRateLimits[action];
+  const now = Date.now();
+  const ts = store.get(socketId) || [];
+  const recent = ts.filter(t => now - t < windowMs);
+  if (recent.length >= max) return false;
+  recent.push(now);
+  store.set(socketId, recent);
+  return true;
+}
+
 function cleanupRateLimits(socketId: string): void {
   moveRateLimits.delete(socketId);
   chatRateLimits.delete(socketId);
   analyzeRateLimits.delete(socketId);
+  for (const store of Object.values(actionRateLimits)) {
+    store.delete(socketId);
+  }
 }
 
 // ============================================================
 // HELPERS
 // ============================================================
+interface RoomSocketData {
+  isSpectator?: boolean;
+  spectatingRoom?: string | null;
+}
+
+function socketData(socket: Socket): RoomSocketData {
+  return socket.data as RoomSocketData;
+}
+
 function sanitize(str: unknown): string {
   return String(str ?? '').replace(/[<>]/g, '').slice(0, 200);
 }
@@ -273,7 +312,8 @@ function countSpectators(io: Server, roomId: string): number {
   let count = 0;
   for (const socketId of room) {
     const s = io.sockets.sockets.get(socketId);
-    if (s && (s as any).data?.isSpectator && (s as any).data?.spectatingRoom === roomId) count++;
+    const data = s ? socketData(s) : null;
+    if (data?.isSpectator && data.spectatingRoom === roomId) count++;
   }
   return count;
 }
@@ -350,7 +390,8 @@ function sendSpectatorGameState(io: Server, game: Game): void {
   for (const socketId of room) {
     const s = io.sockets.sockets.get(socketId);
     if (!s) continue;
-    if ((s as any).data?.isSpectator && (s as any).data?.spectatingRoom === game.roomId) {
+    const data = socketData(s);
+    if (data.isSpectator && data.spectatingRoom === game.roomId) {
       s.emit('game_state', state);
     }
   }
@@ -362,11 +403,12 @@ function notifySpectatorsRoomClosed(io: Server, roomId: string, reason: string):
   for (const socketId of room) {
     const s = io.sockets.sockets.get(socketId);
     if (!s) continue;
-    if ((s as any).data?.isSpectator && (s as any).data?.spectatingRoom === roomId) {
+    const data = socketData(s);
+    if (data.isSpectator && data.spectatingRoom === roomId) {
       s.emit('room_closed', { reason });
       s.leave(roomId);
-      (s as any).data.isSpectator = false;
-      (s as any).data.spectatingRoom = null;
+      data.isSpectator = false;
+      data.spectatingRoom = null;
     }
   }
 }
@@ -376,7 +418,6 @@ function notifySpectatorsRoomClosed(io: Server, roomId: string, reason: string):
 // ============================================================
 export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
   games = loadedGames;
-  (global as any).io = io;
 
   for (const [roomId, game] of games.entries()) {
     attachRoomTimer(io, roomId, game);
@@ -389,8 +430,8 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     logger.info('User connected: ' + socket.id);
 
     // Инициализируем spectator-флаги
-    (socket as any).data.isSpectator = false;
-    (socket as any).data.spectatingRoom = null;
+    socketData(socket).isSpectator = false;
+    socketData(socket).spectatingRoom = null;
 
     // --------------------------------------------------------
     // CREATE ROOM
@@ -521,11 +562,12 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       }
 
       // Если пользователь был зрителем другой комнаты — выходим оттуда
-      if ((socket as any).data.spectatingRoom && (socket as any).data.spectatingRoom !== roomId) {
-        socket.leave((socket as any).data.spectatingRoom);
+      const joinedFromSpectating = socketData(socket).spectatingRoom;
+      if (joinedFromSpectating && joinedFromSpectating !== roomId) {
+        socket.leave(joinedFromSpectating);
       }
-      (socket as any).data.isSpectator = false;
-      (socket as any).data.spectatingRoom = null;
+      socketData(socket).isSpectator = false;
+      socketData(socket).spectatingRoom = null;
 
       socket.join(roomId);
       logger.info(`Player ${socket.id} joined room ${roomId} as ${role}`);
@@ -571,8 +613,8 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         }
 
         // Сброс spectator-флагов (на случай если этот socket был зрителем)
-        (socket as any).data.isSpectator = false;
-        (socket as any).data.spectatingRoom = null;
+        socketData(socket).isSpectator = false;
+        socketData(socket).spectatingRoom = null;
 
         socket.join(roomId);
         logger.info(`Player ${socket.id} reconnected to room ${roomId} as ${role}`);
@@ -640,12 +682,13 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         }
 
         // Выходим из предыдущей комнаты, если были там зрителем
-        if ((socket as any).data.spectatingRoom && (socket as any).data.spectatingRoom !== roomId) {
-          socket.leave((socket as any).data.spectatingRoom);
+        const previousSpectatingRoom = socketData(socket).spectatingRoom;
+        if (previousSpectatingRoom && previousSpectatingRoom !== roomId) {
+          socket.leave(previousSpectatingRoom);
         }
 
-        (socket as any).data.isSpectator = true;
-        (socket as any).data.spectatingRoom = roomId;
+        socketData(socket).isSpectator = true;
+        socketData(socket).spectatingRoom = roomId;
         socket.join(roomId);
 
         logger.info(`Spectator ${socket.id} joined room ${roomId} (${spectatorCount + 1}/${MAX_SPECTATORS_PER_ROOM})`);
@@ -831,10 +874,11 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
 
         // Это не игрок данной комнаты — возможно, зритель.
         if (!game || (!isRed && !isBlack)) {
-          if ((socket as any).data.spectatingRoom === roomId) {
+          const data = socketData(socket);
+          if (data.spectatingRoom === roomId) {
             socket.leave(roomId);
-            (socket as any).data.isSpectator = false;
-            (socket as any).data.spectatingRoom = null;
+            data.isSpectator = false;
+            data.spectatingRoom = null;
             logger.info(`Spectator ${socket.id} left room ${roomId}`);
           }
           return;
@@ -864,9 +908,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         }
 
         socket.leave(roomId);
-        if ((socket as any).data.spectatingRoom === roomId) {
-          (socket as any).data.isSpectator = false;
-          (socket as any).data.spectatingRoom = null;
+        const leaveData = socketData(socket);
+        if (leaveData.spectatingRoom === roomId) {
+          leaveData.isSpectator = false;
+          leaveData.spectatingRoom = null;
         }
 
         if (!game.players.red && !game.players.black) {
@@ -960,12 +1005,13 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
 
       // Сбрасываем spectator-флаги, но не выходим из обработки игровых комнат:
       // сокет может быть игроком в одной комнате и зрителем в другой.
-      const spectatingRoom = (socket as any).data.spectatingRoom;
-      if ((socket as any).data.isSpectator && spectatingRoom) {
+      const disconnectedData = socketData(socket);
+      const spectatingRoom = disconnectedData.spectatingRoom;
+      if (disconnectedData.isSpectator && spectatingRoom) {
         socket.leave(spectatingRoom);
       }
-      (socket as any).data.isSpectator = false;
-      (socket as any).data.spectatingRoom = null;
+      disconnectedData.isSpectator = false;
+      disconnectedData.spectatingRoom = null;
 
       for (const [roomId, game] of games.entries()) {
         if (game.players.red === socket.id || game.players.black === socket.id) {
@@ -1118,8 +1164,12 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     socket.on('get_profile', (playerId: string, callback) => {
       if (!hasCallback(callback)) return;
-      logger.info(`get_profile from ${socket.id} for playerId: ${playerId}`);
       const emptyProfile = { games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] };
+      if (!checkActionRate(socket.id, 'profile')) {
+        logger.warn(`Rate limit: get_profile from ${socket.id}`);
+        return callback(emptyProfile);
+      }
+      logger.info(`get_profile from ${socket.id} for playerId: ${playerId}`);
       if (typeof playerId !== 'string' || !playerId || playerId.length > 128) {
         callback(emptyProfile);
         return;
@@ -1137,6 +1187,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     socket.on('puzzle:request', async (data: { difficulty?: number; playerId?: string }, callback) => {
       if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
+      if (!checkActionRate(socket.id, 'puzzleRequest')) {
+        logger.warn(`Rate limit: puzzle:request from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
       try {
         const difficulty = data.difficulty;
         const playerId = typeof data.playerId === 'string' ? data.playerId : '';
@@ -1164,6 +1218,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       callback,
     ) => {
       if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
+      if (!checkActionRate(socket.id, 'puzzleSolved')) {
+        logger.warn(`Rate limit: puzzle:solved from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
       try {
         const { puzzleId, playerId } = data;
         const row = data.row;
@@ -1230,6 +1288,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     socket.on('replay:get', async (gameId: string, callback) => {
       if (!hasCallback(callback)) return;
+      if (!checkActionRate(socket.id, 'replayGet')) {
+        logger.warn(`Rate limit: replay:get from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
       try {
         if (!gameId || typeof gameId !== 'string' || gameId.length < 6) {
           return callback({ error: 'Некорректный gameId' });

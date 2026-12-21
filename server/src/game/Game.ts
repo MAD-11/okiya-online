@@ -32,7 +32,7 @@ export class Game {
   public scores: { host: number; guest: number };
   public roundFinished: boolean;
   public seriesWinner: 'host' | 'guest' | null;
-  private restartVotes: Set<string>;
+  public restartVotes: Set<string> = new Set();
   public isPrivate: boolean = false;
   public resetVotes: Set<string> = new Set();
 
@@ -118,7 +118,7 @@ export class Game {
     return true;
   }
 
-  private consecutiveSkips: number = 0;
+  public consecutiveSkips: number = 0;
 
   skipTurn() {
     if (this.status !== 'playing') return;
