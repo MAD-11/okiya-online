@@ -152,7 +152,7 @@ npm run dev
 
 Сервер запустится на `http://localhost:4000`.
 
-Переменные окружения (создайте `server/.env`):
+Переменные окружения (скопируйте `server/.env.example` в `server/.env`):
 
 ```env
 PORT=4000
@@ -172,7 +172,7 @@ npm run dev
 
 Откроется `http://localhost:5173`.
 
-Переменные окружения (создайте `client/.env`):
+Переменные окружения (скопируйте `client/.env.example` в `client/.env`):
 
 ```env
 VITE_SERVER_URL=http://localhost:4000
