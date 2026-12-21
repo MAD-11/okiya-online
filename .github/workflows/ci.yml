@@ -86,7 +86,12 @@ jobs:
           cache: npm
           cache-dependency-path: client/package-lock.json
       - run: npm ci
+
       - name: TypeScript typecheck
         run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Vitest tests
+        run: npm test
+
       - name: Production build
         run: npm run build
