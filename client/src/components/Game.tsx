@@ -19,6 +19,7 @@ import PuzzleList from './PuzzleList';
 import Onboarding from './Onboarding';
 import ModalTrap from './ModalTrap';
 import { PuzzleDifficulty } from '../types/game';
+import { getRoundActionLabel, getSeriesStatusText } from '../game/seriesUi';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
 
@@ -321,6 +322,14 @@ const Game: React.FC = () => {
     });
   };
 
+  const handleStartNewSeries = () => {
+    if (!socket || !roomId) return;
+    setWaitingRestart(true);
+    socket.emit('reset_room', roomId, (res: any) => {
+      if (res?.error) setWaitingRestart(false);
+    });
+  };
+
   const handleForfeit = () => {
     if (!socket || !roomId || !gameState || gameState.status !== 'playing') return;
     if (window.confirm('Вы уверены, что хотите сдаться? Вам будет засчитано поражение.')) {
@@ -378,10 +387,9 @@ const Game: React.FC = () => {
         } else {
           text += ' Серия проиграна.';
         }
-        clearSavedRoom();
       }
-      // Для одиночной игры комнату не закрываем: после неё доступен реванш,
-      // а сохранённые roomId/token нужны для переподключения после F5.
+      // Комнату не закрываем: после партии доступны следующая партия,
+      // реванш или новая серия, а сохранённые roomId/token нужны для F5.
       setPersonalGameOver(text);
     };
 
@@ -665,6 +673,11 @@ const Game: React.FC = () => {
 } else {
     const isSpectator = !gameState.myColor;
     const canRestart = gameState.roundFinished && !waitingRestart;
+    const canStartNewSeries = !!gameState.seriesWinner && !waitingRestart;
+    const roundActionLabel = getRoundActionLabel(gameState.maxWins, null);
+    const newSeriesLabel = getRoundActionLabel(gameState.maxWins, gameState.seriesWinner);
+    const seriesStatusText = getSeriesStatusText(gameState);
+    const showGameOverBlock = !!personalGameOver || !!gameState.seriesWinner;
 
     if (isMobile) {
       content = (
@@ -704,7 +717,7 @@ const Game: React.FC = () => {
                 : `${gameState.myNick} vs ${gameState.myColor === 'red' ? gameState.nickBlack : gameState.nickRed}`}
             </span>
           </div>
-          {gameState.maxWins > 1 && <div style={styles.score}>Счёт: {gameState.myScore} — {gameState.opponentScore}</div>}
+          {seriesStatusText && <div style={styles.score}>{seriesStatusText}</div>}
           <div style={styles.mobileGameLayout}>
             {!isSpectator && (
               <details style={styles.mobileChatCollapsed}>
@@ -744,10 +757,19 @@ const Game: React.FC = () => {
                 <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
               </div>
             )}
-            {personalGameOver && (
+            {showGameOverBlock && (
               <div style={styles.gameOverBlock}>
-                <p style={styles.message}>{personalGameOver}</p>
-                {canRestart && <button onClick={handleRestartRound} style={styles.actionBtn}>Ещё одна игра</button>}
+                <p style={styles.message}>{personalGameOver ?? 'Серия завершена.'}</p>
+                {canRestart && (
+                  <button onClick={handleRestartRound} style={styles.actionBtn}>
+                    {roundActionLabel}
+                  </button>
+                )}
+                {canStartNewSeries && (
+                  <button onClick={handleStartNewSeries} style={styles.actionBtn}>
+                    {newSeriesLabel}
+                  </button>
+                )}
                 {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }}>Ожидание соперника…</p>}
               </div>
             )}
@@ -820,7 +842,7 @@ const Game: React.FC = () => {
                 : `${gameState.myNick} vs ${gameState.myColor === 'red' ? gameState.nickBlack : gameState.nickRed}`}
             </span>
           </div>
-          {gameState.maxWins > 1 && <div style={styles.score}>Счёт: {gameState.myScore} — {gameState.opponentScore}</div>}
+          {seriesStatusText && <div style={styles.score}>{seriesStatusText}</div>}
           {gameState.status === 'playing' && !isSpectator && (
             <div style={{ marginBottom: 4, textAlign: 'center' }}>
               <p style={styles.turnIndicator}>{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
@@ -856,10 +878,19 @@ const Game: React.FC = () => {
                 />
                 <LastPickedTile tile={gameState.lastPickedTile} />
               </div>
-              {personalGameOver && (
+              {showGameOverBlock && (
                 <div style={styles.gameOverBlock}>
-                  <p style={styles.message}>{personalGameOver}</p>
-                  {canRestart && <button onClick={handleRestartRound} style={styles.actionBtn}>Ещё одна игра</button>}
+                  <p style={styles.message}>{personalGameOver ?? 'Серия завершена.'}</p>
+                  {canRestart && (
+                    <button onClick={handleRestartRound} style={styles.actionBtn}>
+                      {roundActionLabel}
+                    </button>
+                  )}
+                  {canStartNewSeries && (
+                    <button onClick={handleStartNewSeries} style={styles.actionBtn}>
+                      {newSeriesLabel}
+                    </button>
+                  )}
                   {waitingRestart && <p style={{ fontSize: 13, color: 'var(--secondary-text)' }}>Ожидание соперника…</p>}
                 </div>
               )}

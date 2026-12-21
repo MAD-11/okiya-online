@@ -99,4 +99,57 @@ describe('Game', () => {
     expect(series.seriesWinner).toBe('host');
     expect(series.roundFinished).toBe(false);
   });
+
+  test('серия до 5 побед завершается при счёте 5:4', () => {
+    const series = new Game(5);
+    series.addPlayer('host-socket');
+    series.addPlayer('guest-socket');
+    series.scores.host = 4;
+    series.scores.guest = 4;
+    series.winner = 'black';
+    series.handleGameOver();
+    expect(series.scores.guest).toBe(5);
+    expect(series.seriesWinner).toBe('guest');
+    expect(series.roundFinished).toBe(false);
+    series.stopTimer();
+  });
+
+  test('следующая партия серии начинается после голосов обоих игроков', () => {
+    const series = new Game(3);
+    series.addPlayer('host-socket');
+    series.addPlayer('guest-socket');
+    series.scores.host = 1;
+    series.winner = 'red';
+    series.handleGameOver();
+    expect(series.roundFinished).toBe(true);
+
+    expect(series.voteRestart('host-socket')).toBe(false);
+    expect(series.status).toBe('finished');
+    expect(series.voteRestart('guest-socket')).toBe(true);
+    expect(series.status).toBe('playing');
+    expect(series.roundFinished).toBe(false);
+    // После смены цветов host-сокет стал чёрным, а его победа ушла в счёт гостя.
+    expect(series.scores).toEqual({ host: 0, guest: 2 });
+  });
+
+  test('после завершения серии reset_room запускает новую серию с тем же лимитом', () => {
+    const series = new Game(5);
+    series.addPlayer('host-socket');
+    series.addPlayer('guest-socket');
+    series.scores.host = 4;
+    series.scores.guest = 3;
+    series.winner = 'red';
+    series.handleGameOver();
+    expect(series.seriesWinner).toBe('host');
+
+    expect(series.voteReset('third-socket')).toBe(false);
+    expect(series.voteReset('host-socket')).toBe(false);
+    expect(series.status).toBe('finished');
+    expect(series.voteReset('guest-socket')).toBe(true);
+    expect(series.status).toBe('playing');
+    expect(series.seriesWinner).toBeNull();
+    expect(series.scores).toEqual({ host: 0, guest: 0 });
+    expect(series.maxWins).toBe(5);
+    series.stopTimer();
+  });
 });

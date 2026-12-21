@@ -108,6 +108,50 @@ describe('Критические исправления жизненного ц�
     spec.disconnect();
   });
 
+  test('серия до 3 побед: следующая партия и новая серия в той же комнате', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3, playerId: 'series-host', nick: 'Host',
+    });
+    const roomId = created.roomId;
+    await emitAck(guest, 'join_room', { roomId, playerId: 'series-guest', nick: 'Guest' });
+
+    for (let round = 1; round <= 3; round++) {
+      const hostOver = waitEvent(host, 'game_over');
+      await emitAck(guest, 'forfeit', roomId);
+      const over = await hostOver;
+
+      if (round < 3) {
+        expect(over.seriesWinner).toBeNull();
+        await emitAck(host, 'restart_round', roomId);
+        await emitAck(guest, 'restart_round', roomId);
+      } else {
+        expect(over.seriesWinner).toBe('host');
+      }
+    }
+
+    // После завершения серии комната остаётся доступной для новой серии.
+    const resetState = waitEvent(host, 'game_state');
+    const firstReset = await emitAck(host, 'reset_room', roomId);
+    expect(firstReset.error).toBeUndefined();
+    const secondReset = await emitAck(guest, 'reset_room', roomId);
+    expect(secondReset.error).toBeUndefined();
+
+    const state = await resetState;
+    expect(state.status).toBe('playing');
+    expect(state.seriesWinner).toBeNull();
+    expect(state.maxWins).toBe(3);
+    expect(state.myScore).toBe(0);
+    expect(state.opponentScore).toBe(0);
+
+    host.emit('leave_room', roomId);
+    guest.emit('leave_room', roomId);
+    host.disconnect();
+    guest.disconnect();
+  });
+
   test('некорректные типы и отсутствие callback не роняют сервер', async () => {
     const host = await connectClient();
     const probe = await connectClient();
