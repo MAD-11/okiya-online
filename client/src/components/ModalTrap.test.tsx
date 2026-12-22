@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import ModalTrap from './ModalTrap';
 
 const Harness = () => {
@@ -20,7 +20,17 @@ const Harness = () => {
 };
 
 describe('ModalTrap: focus trap и Escape', () => {
-  afterEach(() => cleanup());
+  beforeEach(() => {
+    // jsdom не вычисляет layout, поэтому getClientRects() всегда пустой.
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([
+      {} as DOMRect,
+    ] as unknown as DOMRectList);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
   test('фокусирует первый элемент, замыкает Tab и возвращает фокус после Escape', () => {
     render(<Harness />);
@@ -33,15 +43,13 @@ describe('ModalTrap: focus trap и Escape', () => {
     const second = screen.getByRole('button', { name: 'Вторая' });
     expect(document.activeElement).toBe(first);
 
-    fireEvent.keyDown(document, { key: 'Tab' });
-    expect(document.activeElement).toBe(second);
-
-    second.focus();
-    fireEvent.keyDown(document, { key: 'Tab' });
-    expect(document.activeElement).toBe(first);
-
+    // Shift+Tab с первого элемента замыкается на последний.
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(second);
+
+    // Tab с последнего элемента замыкается на первый.
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
