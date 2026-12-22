@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSocket } from '../hooks/useSocket';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { GameState } from '../types/game';
@@ -10,20 +10,22 @@ import {
   initAudio,
   playJoinSound,
 } from '../utils/sound';
-import Profile from './Profile';
-import RoomList from './RoomList';
-import Settings from './Settings';
 import ConfirmDialog from './ConfirmDialog';
 import { useTheme } from '../contexts/ThemeContext';
-import RulesModal from './RulesModal';
-import TutorialGame from './TutorialGame';
-import BotGame from './BotGame';
-import PuzzleGame from './PuzzleGame';
-import PuzzleList from './PuzzleList';
-import Onboarding from './Onboarding';
 import ModalTrap from './ModalTrap';
 import LobbyScreen, { BotDifficulty } from './LobbyScreen';
 import GameScreen from './GameScreen';
+
+// Вторичные экраны и модалки грузим по требованию, чтобы не утяжелять стартовый бандл.
+const Profile = lazy(() => import('./Profile'));
+const RoomList = lazy(() => import('./RoomList'));
+const Settings = lazy(() => import('./Settings'));
+const RulesModal = lazy(() => import('./RulesModal'));
+const TutorialGame = lazy(() => import('./TutorialGame'));
+const BotGame = lazy(() => import('./BotGame'));
+const PuzzleGame = lazy(() => import('./PuzzleGame'));
+const PuzzleList = lazy(() => import('./PuzzleList'));
+const Onboarding = lazy(() => import('./Onboarding'));
 import { PuzzleDifficulty } from '../types/game';
 import { computeValidMoves } from '../game/moves';
 import {
@@ -50,6 +52,13 @@ function getOrCreatePlayerId(): string {
 function getSavedNick(): string | null {
   return localStorage.getItem(STORAGE_KEYS.nick);
 }
+
+const LoadingScreen = () => (
+  <div style={styles.loadingOverlay} role="status" aria-live="polite">
+    <div className="spinner" aria-hidden="true"></div>
+    <span>Загрузка…</span>
+  </div>
+);
 
 const Game: React.FC = () => {
   const { socket, connected, isOnline } = useSocket(SERVER_URL);
@@ -511,7 +520,9 @@ const Game: React.FC = () => {
         </div>
       )}
       {showOnboarding && (
-        <Onboarding onFinish={() => setShowOnboarding(false)} />
+        <Suspense fallback={<LoadingScreen />}>
+          <Onboarding onFinish={() => setShowOnboarding(false)} />
+        </Suspense>
       )}
       {content}
       {message && (
@@ -520,36 +531,42 @@ const Game: React.FC = () => {
         </div>
       )}
       {!gameState && showProfile && (
-        <div style={styles.modalOverlay} onClick={() => setShowProfile(false)}>
-          <ModalTrap style={styles.modal} onClose={() => setShowProfile(false)} ariaLabel="Профиль игрока">
-            <Profile onClose={() => setShowProfile(false)} socket={socket} playerId={playerId} />
-          </ModalTrap>
-        </div>
+        <Suspense fallback={null}>
+          <div style={styles.modalOverlay} onClick={() => setShowProfile(false)}>
+            <ModalTrap style={styles.modal} onClose={() => setShowProfile(false)} ariaLabel="Профиль игрока">
+              <Profile onClose={() => setShowProfile(false)} socket={socket} playerId={playerId} />
+            </ModalTrap>
+          </div>
+        </Suspense>
       )}
       {!gameState && showRoomList && (
-        <div style={styles.modalOverlay} onClick={() => setShowRoomList(false)}>
-          <ModalTrap style={styles.modal} onClose={() => setShowRoomList(false)} ariaLabel="Открытые комнаты">
-            <RoomList
-              onJoin={(roomId) => { joinRoom(roomId); setShowRoomList(false); }}
-              onSpectate={(roomId) => { spectateRoom(roomId); setShowRoomList(false); }}
-              socket={socket}
-              onClose={() => setShowRoomList(false)}
-            />
-          </ModalTrap>
-        </div>
+        <Suspense fallback={null}>
+          <div style={styles.modalOverlay} onClick={() => setShowRoomList(false)}>
+            <ModalTrap style={styles.modal} onClose={() => setShowRoomList(false)} ariaLabel="Открытые комнаты">
+              <RoomList
+                onJoin={(roomId) => { joinRoom(roomId); setShowRoomList(false); }}
+                onSpectate={(roomId) => { spectateRoom(roomId); setShowRoomList(false); }}
+                socket={socket}
+                onClose={() => setShowRoomList(false)}
+              />
+            </ModalTrap>
+          </div>
+        </Suspense>
       )}
       {showSettings && (
-        <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
-          <ModalTrap style={styles.modal} onClose={() => setShowSettings(false)} ariaLabel="Настройки">
-            <Settings
-              onClose={() => setShowSettings(false)}
-              onRestartOnboarding={() => {
-                setShowSettings(false);
-                setShowOnboarding(true);
-              }}
-            />
-          </ModalTrap>
-        </div>
+        <Suspense fallback={null}>
+          <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
+            <ModalTrap style={styles.modal} onClose={() => setShowSettings(false)} ariaLabel="Настройки">
+              <Settings
+                onClose={() => setShowSettings(false)}
+                onRestartOnboarding={() => {
+                  setShowSettings(false);
+                  setShowOnboarding(true);
+                }}
+              />
+            </ModalTrap>
+          </div>
+        </Suspense>
       )}
       {!gameState && showJoinModal && (
         <div style={styles.modalOverlay} onClick={() => setShowJoinModal(false)}>
@@ -577,13 +594,15 @@ const Game: React.FC = () => {
         </div>
       )}
       {!gameState && showRules && (
-        <RulesModal
-          onClose={() => setShowRules(false)}
-          onStartTutorial={() => {
-            setShowRules(false);
-            setShowTutorial(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <RulesModal
+            onClose={() => setShowRules(false)}
+            onStartTutorial={() => {
+              setShowRules(false);
+              setShowTutorial(true);
+            }}
+          />
+        </Suspense>
       )}
       <ConfirmDialog
         open={confirmExitOpen}
@@ -592,25 +611,37 @@ const Game: React.FC = () => {
         onConfirm={handleConfirmExit}
         onCancel={() => setConfirmExitOpen(false)}
       />
-      {showTutorial && <TutorialGame onClose={() => setShowTutorial(false)} />}
-      {showBotGame && <BotGame difficulty={botDifficulty} onClose={() => setShowBotGame(false)} />}
+      {showTutorial && (
+        <Suspense fallback={<LoadingScreen />}>
+          <TutorialGame onClose={() => setShowTutorial(false)} />
+        </Suspense>
+      )}
+      {showBotGame && (
+        <Suspense fallback={<LoadingScreen />}>
+          <BotGame difficulty={botDifficulty} onClose={() => setShowBotGame(false)} />
+        </Suspense>
+      )}
       {showPuzzles && puzzleDifficulty === null && (
-        <PuzzleList
-          onSelect={(d) => setPuzzleDifficulty(d)}
-          onClose={() => setShowPuzzles(false)}
-        />
+        <Suspense fallback={<LoadingScreen />}>
+          <PuzzleList
+            onSelect={(d) => setPuzzleDifficulty(d)}
+            onClose={() => setShowPuzzles(false)}
+          />
+        </Suspense>
       )}
       {showPuzzles && puzzleDifficulty !== null && (
-        <PuzzleGame
-          difficulty={puzzleDifficulty}
-          playerId={playerId}
-          socket={socket}
-          onChangeDifficulty={() => setPuzzleDifficulty(null)}
-          onClose={() => {
-            setShowPuzzles(false);
-            setPuzzleDifficulty(null);
-          }}
-        />
+        <Suspense fallback={<LoadingScreen />}>
+          <PuzzleGame
+            difficulty={puzzleDifficulty}
+            playerId={playerId}
+            socket={socket}
+            onChangeDifficulty={() => setPuzzleDifficulty(null)}
+            onClose={() => {
+              setShowPuzzles(false);
+              setPuzzleDifficulty(null);
+            }}
+          />
+        </Suspense>
       )}
     </>
   );

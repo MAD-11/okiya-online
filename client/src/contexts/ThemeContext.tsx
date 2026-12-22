@@ -68,6 +68,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.setItem('okiya_themeMode', themeMode);
     if (darkMode) document.documentElement.classList.add('dark');
     else document.documentElement.classList.remove('dark');
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) themeMeta.setAttribute('content', darkMode ? '#0f0f14' : '#f5f0ea');
   }, [themeMode, darkMode]);
 
   useEffect(() => {
