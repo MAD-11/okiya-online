@@ -226,6 +226,16 @@ function generatePlayerToken(): string {
   return crypto.randomBytes(8).toString('hex');
 }
 
+function clearDisconnectTimer(roomId: string, socketId: string | null | undefined): void {
+  if (!socketId) return;
+  const key = `${roomId}_${socketId}`;
+  const timer = disconnectTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    disconnectTimers.delete(key);
+  }
+}
+
 function cleanupRoomTimers(roomId: string): void {
   const prefix = roomId + '_';
   for (const [key, timer] of disconnectTimers.entries()) {
@@ -599,6 +609,8 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         else if (game.guestToken && game.guestToken === playerToken) role = 'guest';
         if (!role) return callback({ error: 'Неверный токен' });
 
+        const previousSocketId = role === 'host' ? game.players.red : game.players.black;
+
         if (role === 'host') {
           game.players.red = socket.id;
           game.hostSocketId = socket.id;
@@ -614,11 +626,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         socket.join(roomId);
         logger.info(`Player ${socket.id} reconnected to room ${roomId} as ${role}`);
 
-        const timerKey = `${roomId}_${socket.id}`;
-        if (disconnectTimers.has(timerKey)) {
-          clearTimeout(disconnectTimers.get(timerKey)!);
-          disconnectTimers.delete(timerKey);
-        }
+        // Таймер авто-поражения был заведён на старый socket.id — снимаем его,
+        // иначе после успешного реконнекта он останется висеть до срабатывания.
+        clearDisconnectTimer(roomId, previousSocketId);
+        clearDisconnectTimer(roomId, socket.id);
 
         attachRoomTimer(io, roomId, game);
         if (game.status === 'playing') {

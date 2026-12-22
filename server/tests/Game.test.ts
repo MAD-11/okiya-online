@@ -132,6 +132,51 @@ describe('Game', () => {
     expect(series.scores).toEqual({ host: 0, guest: 2 });
   });
 
+  test('новая партия и новая серия недоступны до завершения текущей', () => {
+    const game = new Game(3);
+    game.addPlayer('host-socket');
+    game.addPlayer('guest-socket');
+
+    expect(game.voteRestart('host-socket')).toBe(false);
+    expect(game.voteReset('host-socket')).toBe(false);
+    expect(game.status).toBe('playing');
+    expect(game.restartVotes.size).toBe(0);
+    expect(game.resetVotes.size).toBe(0);
+  });
+
+  test('голоса посторонних и одного игрока недостаточно для рестарта', () => {
+    const game = new Game(3);
+    game.addPlayer('host-socket');
+    game.addPlayer('guest-socket');
+    game.winner = 'red';
+    game.handleGameOver();
+    expect(game.roundFinished).toBe(true);
+
+    expect(game.voteRestart('third-socket')).toBe(false);
+    expect(game.voteRestart('host-socket')).toBe(false);
+    expect(game.status).toBe('finished');
+    expect(game.restartVotes.size).toBe(1);
+  });
+
+  test('reset_room требует голоса обоих игроков после завершения партии', () => {
+    const game = new Game(3);
+    game.addPlayer('host-socket');
+    game.addPlayer('guest-socket');
+    game.winner = 'red';
+    game.handleGameOver();
+
+    expect(game.voteReset('third-socket')).toBe(false);
+    expect(game.voteReset('host-socket')).toBe(false);
+    expect(game.status).toBe('finished');
+    expect(game.resetVotes.size).toBe(1);
+
+    expect(game.voteReset('guest-socket')).toBe(true);
+    expect(game.status).toBe('playing');
+    expect(game.roundFinished).toBe(false);
+    expect(game.scores).toEqual({ host: 0, guest: 0 });
+    game.stopTimer();
+  });
+
   test('после завершения серии reset_room запускает новую серию с тем же лимитом', () => {
     const series = new Game(5);
     series.addPlayer('host-socket');
