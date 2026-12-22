@@ -195,6 +195,7 @@ npm run typecheck     # только проверка типов
 
 ```bash
 cd client
+npm test              # Vitest: логика, клавиатура доски, модалки, экран партии
 npm run build         # tsc + vite build (проверка типов и сборки)
 ```
 

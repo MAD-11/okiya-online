@@ -152,6 +152,93 @@ describe('Критические исправления жизненного ц�
     guest.disconnect();
   });
 
+  test('после смены цветов реконнект возвращает игроков в их слоты и сохраняет счёт серии', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3, playerId: 'swap-host', nick: 'Host',
+    });
+    const roomId = created.roomId;
+    const hostToken = created.playerToken;
+    const joined = await emitAck(guest, 'join_room', {
+      roomId, playerId: 'swap-guest', nick: 'Guest',
+    });
+    const guestToken = joined.playerToken;
+
+    // Хост (красные) выигрывает первую партию и получает очко в серии.
+    const firstOver = waitEvent(host, 'game_over');
+    await emitAck(guest, 'forfeit', roomId);
+    await firstOver;
+
+    // Оба голосуют за следующую партию — цвета и слоты меняются.
+    await emitAck(host, 'restart_round', roomId);
+    await emitAck(guest, 'restart_round', roomId);
+
+    await new Promise((r) => setTimeout(r, 30));
+    host.disconnect();
+    guest.disconnect();
+
+    const reconnectedHost = await connectClient();
+    const reconnectedGuest = await connectClient();
+    const hostStatePromise = waitEvent(reconnectedHost, 'game_state');
+    const guestStatePromise = waitEvent(reconnectedGuest, 'game_state');
+
+    const hostRes = await emitAck(reconnectedHost, 'reconnect_room', roomId, hostToken);
+    const guestRes = await emitAck(reconnectedGuest, 'reconnect_room', roomId, guestToken);
+    expect(hostRes.error).toBeUndefined();
+    expect(guestRes.error).toBeUndefined();
+
+    const [hostState, guestState] = await Promise.all([hostStatePromise, guestStatePromise]);
+    // После смены цветов хост играет чёрными, но его очко в серии сохраняется.
+    expect(hostState.myColor).toBe('black');
+    expect(hostState.isHost).toBe(false);
+    expect(hostState.myScore).toBe(1);
+    expect(hostState.opponentScore).toBe(0);
+
+    // Гость теперь красные (хост-слот) и делает первый ход новой партии.
+    expect(guestState.myColor).toBe('red');
+    expect(guestState.isHost).toBe(true);
+    expect(guestState.myScore).toBe(0);
+    expect(guestState.opponentScore).toBe(1);
+
+    const move = await emitAck(reconnectedGuest, 'move', roomId, 0, 0);
+    expect(move.success).toBe(true);
+
+    reconnectedHost.emit('leave_room', roomId);
+    reconnectedGuest.emit('leave_room', roomId);
+    reconnectedHost.disconnect();
+    reconnectedGuest.disconnect();
+  });
+
+  test('reconnect_room с неверным токеном отклоняется и не ломает комнату', async () => {
+    const host = await connectClient();
+    const intruder = await connectClient();
+    const guest = await connectClient();
+
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 1, playerId: 'token-host', nick: 'Host',
+    });
+    const roomId = created.roomId;
+
+    const bad = await emitAck(intruder, 'reconnect_room', roomId, 'wrong-token');
+    expect(bad.error).toBe('Неверный токен');
+
+    // Оригинальный хост сохраняет слот: гость может войти, а хост — сделать ход.
+    const joined = await emitAck(guest, 'join_room', {
+      roomId, playerId: 'token-guest', nick: 'Guest',
+    });
+    expect(joined.error).toBeUndefined();
+    const move = await emitAck(host, 'move', roomId, 0, 0);
+    expect(move.success).toBe(true);
+
+    host.emit('leave_room', roomId);
+    guest.emit('leave_room', roomId);
+    host.disconnect();
+    guest.disconnect();
+    intruder.disconnect();
+  });
+
   test('некорректные типы и отсутствие callback не роняют сервер', async () => {
     const host = await connectClient();
     const probe = await connectClient();
