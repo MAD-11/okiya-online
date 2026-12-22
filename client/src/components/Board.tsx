@@ -123,6 +123,7 @@ const Board: React.FC<BoardProps> = ({ board, validMoves, onClick, lastMove, hos
         break;
       case 'Escape':
         setCursor(null);
+        handled = false;
         break;
       default:
         handled = false;
