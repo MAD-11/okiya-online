@@ -197,4 +197,59 @@ describe('Game', () => {
     expect(series.maxWins).toBe(5);
     series.stopTimer();
   });
+
+  test('pauseTimer замораживает часы хода, resumeTimer продолжает с остатком', () => {
+    jest.useFakeTimers();
+    try {
+      const timedGame = new Game(1, 10_000);
+      timedGame.addPlayer('host-socket');
+      timedGame.addPlayer('guest-socket');
+      const expired = jest.fn();
+      timedGame.setOnTimerExpired(expired);
+
+      jest.advanceTimersByTime(4_000);
+      timedGame.pauseTimer();
+      expect(timedGame.isTimerPaused()).toBe(true);
+      expect(timedGame.getTimerRemainingMs()).toBe(6_000);
+
+      // Пока игра на паузе, ход не должен сгорать.
+      jest.advanceTimersByTime(30_000);
+      expect(expired).not.toHaveBeenCalled();
+
+      timedGame.resumeTimer();
+      expect(timedGame.isTimerPaused()).toBe(false);
+      expect(timedGame.getTimerRemainingMs()).toBe(6_000);
+      jest.advanceTimersByTime(5_999);
+      expect(expired).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledTimes(1);
+      timedGame.stopTimer();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('resumeTimer после долгой паузы даёт полный ход вместо мгновенного сгорания', () => {
+    jest.useFakeTimers();
+    try {
+      const timedGame = new Game(1, 10_000);
+      timedGame.addPlayer('host-socket');
+      timedGame.addPlayer('guest-socket');
+      const expired = jest.fn();
+      timedGame.setOnTimerExpired(expired);
+
+      jest.advanceTimersByTime(9_500);
+      timedGame.pauseTimer();
+      jest.advanceTimersByTime(60_000);
+      timedGame.resumeTimer();
+      expect(timedGame.getTimerRemainingMs()).toBe(10_000);
+      jest.advanceTimersByTime(9_999);
+      expect(expired).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(expired).toHaveBeenCalledTimes(1);
+      timedGame.stopTimer();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

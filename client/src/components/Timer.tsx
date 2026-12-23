@@ -5,9 +5,18 @@ interface TimerProps {
   turnDuration: number;
   /** Время сервера на момент получения состояния — компенсирует разницу часов. */
   serverNow?: number;
+  /** Часы стоят, пока соперник не в сети. */
+  paused?: boolean;
+  pausedRemainingMs?: number;
 }
 
-const Timer: React.FC<TimerProps> = ({ turnStartedAt, turnDuration, serverNow }) => {
+const Timer: React.FC<TimerProps> = ({
+  turnStartedAt,
+  turnDuration,
+  serverNow,
+  paused = false,
+  pausedRemainingMs,
+}) => {
   const [remaining, setRemaining] = useState(0);
   const clockOffsetRef = useRef(0);
 
@@ -20,6 +29,13 @@ const Timer: React.FC<TimerProps> = ({ turnStartedAt, turnDuration, serverNow })
   }, [serverNow]);
 
   useEffect(() => {
+    if (paused) {
+      const frozen = typeof pausedRemainingMs === 'number' && Number.isFinite(pausedRemainingMs)
+        ? pausedRemainingMs
+        : Math.max(0, turnDuration - ((serverNow ?? Date.now()) - turnStartedAt));
+      setRemaining(Math.max(0, Math.min(turnDuration, frozen)));
+      return;
+    }
     const update = () => {
       const nowOnServer = Date.now() + clockOffsetRef.current;
       const elapsed = nowOnServer - turnStartedAt;
@@ -28,7 +44,7 @@ const Timer: React.FC<TimerProps> = ({ turnStartedAt, turnDuration, serverNow })
     update();
     const interval = setInterval(update, 200);
     return () => clearInterval(interval);
-  }, [turnStartedAt, turnDuration, serverNow]);
+  }, [turnStartedAt, turnDuration, serverNow, paused, pausedRemainingMs]);
 
   const seconds = Math.ceil(remaining / 1000);
   const isLow = remaining < 10000;

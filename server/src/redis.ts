@@ -76,33 +76,44 @@ function serializeGame(game: Game): string {
 
 function deserializeGame(data: string): Game {
   const obj = JSON.parse(data);
-  const game = new Game(obj.maxWins, obj.turnDuration);
+  const turnDuration =
+    typeof obj.turnDuration === 'number' && obj.turnDuration > 0
+      ? obj.turnDuration
+      : 30_000;
+  const maxWins = [1, 3, 5].includes(obj.maxWins) ? obj.maxWins : 1;
+  const game = new Game(maxWins, turnDuration);
   game.gameId = obj.gameId || crypto.randomBytes(6).toString('hex');
-  game.board = obj.board;
-  game.currentPlayer = obj.currentPlayer;
-  game.status = obj.status;
-  game.winner = obj.winner;
-  game.lastPickedTile = obj.lastPickedTile;
-  game.players = obj.players;
-  game.hostSocketId = obj.hostSocketId;
-  game.guestSocketId = obj.guestSocketId;
-  game.hostToken = obj.hostToken;
-  game.guestToken = obj.guestToken;
+  game.board = Array.isArray(obj.board) ? obj.board : game.board;
+  game.currentPlayer = obj.currentPlayer === 'black' ? 'black' : 'red';
+  game.status = ['waiting', 'playing', 'finished'].includes(obj.status) ? obj.status : 'waiting';
+  game.winner = ['red', 'black', 'draw'].includes(obj.winner) ? obj.winner : null;
+  game.lastPickedTile = obj.lastPickedTile ?? null;
+  game.players = obj.players && typeof obj.players === 'object' ? obj.players : {};
+  game.hostSocketId = obj.hostSocketId ?? null;
+  game.guestSocketId = obj.guestSocketId ?? null;
+  game.hostToken = obj.hostToken ?? null;
+  game.guestToken = obj.guestToken ?? null;
   game.nickRed = obj.nickRed || 'Красные';
   game.nickBlack = obj.nickBlack || 'Чёрные';
   game.hostPlayerId = obj.hostPlayerId || '';
   game.guestPlayerId = obj.guestPlayerId || '';
   game.creatorPlayerId = obj.creatorPlayerId || '';
-  game.scores = obj.scores;
-  game.roundFinished = obj.roundFinished;
-  game.seriesWinner = obj.seriesWinner;
-  game.turnStartedAt = obj.turnStartedAt;
-  game.turnDuration = obj.turnDuration;
-  game.lastMove = obj.lastMove;
+  game.scores = {
+    host: typeof obj.scores?.host === 'number' ? obj.scores.host : 0,
+    guest: typeof obj.scores?.guest === 'number' ? obj.scores.guest : 0,
+  };
+  game.roundFinished = !!obj.roundFinished;
+  game.seriesWinner = ['host', 'guest'].includes(obj.seriesWinner)
+    ? obj.seriesWinner
+    : null;
+  game.turnStartedAt =
+    typeof obj.turnStartedAt === 'number' ? obj.turnStartedAt : Date.now();
+  game.turnDuration = turnDuration;
+  game.lastMove = obj.lastMove ?? null;
   game.hostSkin = obj.hostSkin || 'sakura';
   game.guestSkin = obj.guestSkin || 'sakura';
   game.isPrivate = obj.isPrivate || false;
-  game.consecutiveSkips = obj.consecutiveSkips || 0;
+  game.consecutiveSkips = typeof obj.consecutiveSkips === 'number' ? obj.consecutiveSkips : 0;
   game.restartVotes = new Set(Array.isArray(obj.restartVotes) ? obj.restartVotes : []);
   game.resetVotes = new Set(Array.isArray(obj.resetVotes) ? obj.resetVotes : []);
   game.roundResultHandled = obj.roundResultHandled ?? obj.status === 'finished';
