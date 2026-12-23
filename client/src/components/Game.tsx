@@ -491,6 +491,9 @@ const Game: React.FC = () => {
         setWaitingRestart(false);
         setMessage('');
         setOpponentTyping(false);
+      } else if (state.status === 'waiting' || state.opponentLeft) {
+        // Игрок вышел/отключился — голос за рестарт больше не ждём.
+        setWaitingRestart(false);
       }
       gameStateRef.current = state;
       setGameState(state);
