@@ -10,7 +10,7 @@ export function createEmptyValidMoves(): ValidMoves {
  */
 export function computeValidMoves(state: GameState | null): ValidMoves {
   const moves = createEmptyValidMoves();
-  if (!state || state.status !== 'playing' || state.myColor !== state.currentPlayer) {
+  if (!state || state.status !== 'playing' || state.opponentLeft || state.myColor !== state.currentPlayer) {
     return moves;
   }
 

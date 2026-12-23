@@ -71,6 +71,9 @@ function serializeGame(game: Game): string {
     consecutiveSkips: game.consecutiveSkips,
     restartVotes: [...game.restartVotes],
     resetVotes: [...game.resetVotes],
+    reservedSlot: game.reservedSlot,
+    reservedUntil: game.reservedUntil,
+    leaveStatus: game.leaveStatus,
   });
 }
 
@@ -117,6 +120,11 @@ function deserializeGame(data: string): Game {
   game.restartVotes = new Set(Array.isArray(obj.restartVotes) ? obj.restartVotes : []);
   game.resetVotes = new Set(Array.isArray(obj.resetVotes) ? obj.resetVotes : []);
   game.roundResultHandled = obj.roundResultHandled ?? obj.status === 'finished';
+  game.reservedSlot = ['red', 'black'].includes(obj.reservedSlot) ? obj.reservedSlot : null;
+  game.reservedUntil = typeof obj.reservedUntil === 'number' ? obj.reservedUntil : null;
+  game.leaveStatus = ['grace', 'choice', 'waiting'].includes(obj.leaveStatus)
+    ? obj.leaveStatus
+    : null;
   return game;
 }
 

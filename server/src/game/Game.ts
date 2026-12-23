@@ -44,6 +44,12 @@ export class Game {
 
   public lastMove: { row: number; col: number } | null = null;
 
+  // Слот игрока, который вышел из активной партии/серии. Слот и токен
+  // сохраняются, чтобы игрок мог вернуться в течение grace-периода.
+  public reservedSlot: 'red' | 'black' | null = null;
+  public reservedUntil: number | null = null;
+  public leaveStatus: 'grace' | 'choice' | 'waiting' | null = null;
+
   constructor(maxWins = 1, turnDuration = 30_000) {
     this.gameId = crypto.randomBytes(6).toString('hex');
     this.board = initBoard();
@@ -118,6 +124,22 @@ export class Game {
 
   public isTimerPaused(): boolean {
     return this.status === 'playing' && this.pausedRemainingMs !== null;
+  }
+
+  /** Резервирует слот вышедшего игрока и ставит часы партии на паузу. */
+  public reservePlayer(color: 'red' | 'black', graceMs: number): void {
+    this.reservedSlot = color;
+    this.reservedUntil = Date.now() + Math.max(0, graceMs);
+    this.leaveStatus = 'grace';
+    if (this.status === 'playing') {
+      this.pauseTimer();
+    }
+  }
+
+  public clearReservation(): void {
+    this.reservedSlot = null;
+    this.reservedUntil = null;
+    this.leaveStatus = null;
   }
 
   public getTimerRemainingMs(): number {
@@ -311,6 +333,7 @@ export class Game {
     this.seriesWinner = null;
     this.restartVotes.clear();
     this.resetVotes.clear();
+    this.clearReservation();
     this.consecutiveSkips = 0;
     this.lastMove = null;
     this.roundResultHandled = false;
@@ -330,6 +353,7 @@ export class Game {
     this.roundFinished = false;
     this.restartVotes.clear();
     this.resetVotes.clear();
+    this.clearReservation();
     this.consecutiveSkips = 0;
     this.lastMove = null;
     this.roundResultHandled = false;

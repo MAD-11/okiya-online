@@ -34,11 +34,13 @@ import { isValidForColor, canWinNextMove } from '../game/evaluate';
 const MAX_ROOMS_PER_USER = 3;
 const MAX_SPECTATORS_PER_ROOM = 10;
 const DEFAULT_DISCONNECT_GRACE_MS = 60_000;
+const DEFAULT_LEAVE_GRACE_MS = 20_000;
 const DEFAULT_TURN_DURATION_MS = 30_000;
 const ROOM_CODE_RE = /^[A-Z0-9]{4}$/;
 
 export interface SocketSetupOptions {
   disconnectGraceMs?: number;
+  leaveGraceMs?: number;
   turnDurationMs?: number;
 }
 
@@ -71,6 +73,7 @@ const JoinRoomSchema = z.object({
 // ============================================================
 let games: Map<string, Game>;
 const disconnectTimers: Map<string, NodeJS.Timeout> = new Map();
+const leaveTimers: Map<string, NodeJS.Timeout> = new Map();
 const chatMessages: Map<string, { sender: string; text: string; timestamp: number }[]> = new Map();
 const roomMutexes = new Map<string, Mutex>();
 const userRoomCount = new Map<string, number>();
@@ -103,6 +106,10 @@ export function clearAllDisconnectTimers(): void {
     clearTimeout(timer);
   }
   disconnectTimers.clear();
+  for (const timer of leaveTimers.values()) {
+    clearTimeout(timer);
+  }
+  leaveTimers.clear();
 }
 
 export function getActiveGamesCount(): number {
@@ -296,6 +303,14 @@ function clearDisconnectTimer(roomId: string, socketId: string | null | undefine
   }
 }
 
+function clearLeaveTimer(roomId: string): void {
+  const timer = leaveTimers.get(roomId);
+  if (timer) {
+    clearTimeout(timer);
+    leaveTimers.delete(roomId);
+  }
+}
+
 function cleanupRoomTimers(roomId: string): void {
   const prefix = roomId + '_';
   for (const [key, timer] of disconnectTimers.entries()) {
@@ -304,6 +319,7 @@ function cleanupRoomTimers(roomId: string): void {
       disconnectTimers.delete(key);
     }
   }
+  clearLeaveTimer(roomId);
 }
 
 function isPlayer(game: Game, socketId: string): boolean {
@@ -322,6 +338,123 @@ function finalizeRoom(roomId: string, game: Game): void {
   chatMessages.delete(roomId);
   games.delete(roomId);
   deleteGame(roomId);
+}
+
+/** Идёт ли сейчас партия или незавершённая серия. */
+function isActiveMatchForLeave(game: Game): boolean {
+  if (game.status === 'playing') return true;
+  return game.status === 'finished' && game.maxWins > 1 && !game.seriesWinner;
+}
+
+function scheduleLeaveExpiry(io: Server, roomId: string, game: Game, delayMs: number): void {
+  clearLeaveTimer(roomId);
+  const timer = setTimeout(() => {
+    leaveTimers.delete(roomId);
+    withRoomLock(roomId, () => {
+      const current = games.get(roomId);
+      if (current !== game) return;
+      if (!game.reservedSlot || game.leaveStatus !== 'grace') return;
+
+      game.leaveStatus = 'choice';
+      saveGame(roomId, game);
+      sendPersonalGameState(io, game);
+      sendSpectatorGameState(io, game);
+      logger.info(`Room ${roomId}: leave grace expired, waiting for player's decision`);
+    }).catch(err => logger.error(`Leave grace expiry failed for ${roomId}:`, err));
+  }, Math.max(0, delayMs));
+  leaveTimers.set(roomId, timer);
+}
+
+/**
+ * Пересоздаёт комнату в статусе ожидания нового соперника, сохраняя слот,
+ * цвет, токен и настройки оставшегося игрока.
+ */
+function resetRoomForRemaining(
+  io: Server,
+  roomId: string,
+  oldGame: Game,
+  remainingSocketId: string,
+  spectatorReason: string,
+): Game | null {
+  const remainingSocket = io.sockets.sockets.get(remainingSocketId);
+  if (!remainingSocket) return null;
+
+  const isRemainingRed = oldGame.players.red === remainingSocketId;
+  const remainingPlayerId = isRemainingRed ? oldGame.hostPlayerId : oldGame.guestPlayerId;
+  const remainingToken = isRemainingRed ? oldGame.hostToken : oldGame.guestToken;
+  const maxWins = oldGame.maxWins;
+  const turnDuration = oldGame.turnDuration;
+  const hostSkin = oldGame.hostSkin;
+  const guestSkin = oldGame.guestSkin;
+  const nickRed = oldGame.nickRed;
+  const nickBlack = oldGame.nickBlack;
+  const hostPlayerId = oldGame.hostPlayerId;
+  const guestPlayerId = oldGame.guestPlayerId;
+  const creatorPlayerId = oldGame.creatorPlayerId;
+  const wasPrivate = oldGame.isPrivate;
+
+  oldGame.stopTimer();
+  cleanupRoomTimers(roomId);
+  notifySpectatorsRoomClosed(io, roomId, spectatorReason);
+  remainingSocket.emit('opponent_typing', false);
+  chatMessages.delete(roomId);
+
+  // Переносим владение комнатой на оставшегося игрока,
+  // чтобы лимит комнат не «тёк» и списывался с корректного игрока.
+  let newCreatorPlayerId = creatorPlayerId;
+  if (creatorPlayerId !== remainingPlayerId) {
+    if (creatorPlayerId) decrementUserRoomCount(creatorPlayerId);
+    newCreatorPlayerId = remainingPlayerId || '';
+    if (newCreatorPlayerId) incrementUserRoomCount(newCreatorPlayerId);
+  }
+
+  const newGame = new Game(maxWins, turnDuration);
+  newGame.roomId = roomId;
+  newGame.isPrivate = wasPrivate;
+  newGame.creatorPlayerId = newCreatorPlayerId;
+  newGame.hostSkin = hostSkin;
+  newGame.guestSkin = guestSkin;
+
+  if (isRemainingRed) {
+    newGame.players.red = remainingSocketId;
+    newGame.hostSocketId = remainingSocketId;
+    newGame.nickRed = nickRed;
+    newGame.hostPlayerId = hostPlayerId;
+    newGame.nickBlack = 'Ожидание...';
+    newGame.guestPlayerId = '';
+    newGame.guestSkin = 'sakura';
+    // Сохраняем токен оставшегося игрока для переподключения.
+    newGame.hostToken = remainingToken;
+    newGame.guestToken = null;
+  } else {
+    newGame.players.black = remainingSocketId;
+    newGame.guestSocketId = remainingSocketId;
+    newGame.nickBlack = nickBlack;
+    newGame.guestPlayerId = guestPlayerId;
+    newGame.nickRed = 'Ожидание...';
+    newGame.hostPlayerId = '';
+    newGame.hostSkin = 'sakura';
+    newGame.hostToken = null;
+    newGame.guestToken = remainingToken;
+  }
+
+  newGame.status = 'waiting';
+  newGame.currentPlayer = 'red';
+  newGame.turnStartedAt = Date.now();
+  newGame.turnDuration = turnDuration;
+  newGame.scores = { host: 0, guest: 0 };
+  newGame.roundFinished = false;
+  newGame.seriesWinner = null;
+  newGame.lastMove = null;
+  newGame.lastPickedTile = null;
+  newGame.board = initBoard();
+
+  attachRoomTimer(io, roomId, newGame);
+  games.set(roomId, newGame);
+  saveGame(roomId, newGame);
+
+  remainingSocket.emit('game_state', getClientGameState(newGame, remainingSocketId, io));
+  return newGame;
 }
 
 function handleGameFinished(io: Server, roomId: string, game: Game): void {
@@ -399,6 +532,13 @@ function scheduleDisconnectTimer(
       if (isSocketOnline(io, socketId)) return;
 
       if (currentGame.status === 'playing') {
+        // Соперник уже вышел и его слот в резерве, а второй игрок тоже пропал —
+        // возвращаться/присуждать победу некому, закрываем комнату.
+        if (currentGame.reservedSlot) {
+          notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+          finalizeRoom(roomId, currentGame);
+          return;
+        }
         const winner = currentGame.players.red === socketId ? 'black' : 'red';
         currentGame.winner = winner;
         currentGame.handleGameOver();
@@ -438,10 +578,24 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
   const myScore = isHost ? game.scores.host : game.scores.guest;
   const opponentScore = isHost ? game.scores.guest : game.scores.host;
 
+  const myColor: 'red' | 'black' | null = playerSocketId
+    ? game.players.red === playerSocketId
+      ? 'red'
+      : game.players.black === playerSocketId
+        ? 'black'
+        : null
+    : null;
+  const opponentColor: 'red' | 'black' | null = myColor
+    ? myColor === 'red' ? 'black' : 'red'
+    : null;
+  const reservedForOpponent = !!opponentColor && game.reservedSlot === opponentColor;
+  const effectiveReservedSlot = myColor
+    ? (reservedForOpponent ? game.reservedSlot : null)
+    : game.reservedSlot;
+
   let opponentConnected = false;
-  if (io && playerSocketId) {
-    const isRed = game.players.red === playerSocketId;
-    const opponentId = isRed ? game.players.black : game.players.red;
+  if (io && opponentColor && !reservedForOpponent) {
+    const opponentId = opponentColor === 'red' ? game.players.red : game.players.black;
     if (opponentId) {
       opponentConnected = isSocketOnline(io, opponentId);
     }
@@ -455,9 +609,7 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
     status: game.status,
     winner: game.winner,
     lastPickedTile: game.lastPickedTile,
-    myColor: playerSocketId
-      ? game.players.red === playerSocketId ? 'red' : 'black'
-      : null,
+    myColor,
     myScore,
     opponentScore,
     maxWins: game.maxWins,
@@ -473,6 +625,9 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
     serverNow: Date.now(),
     lastMove: game.lastMove,
     opponentConnected,
+    opponentLeft: !!effectiveReservedSlot,
+    opponentLeftGraceEndsAt: effectiveReservedSlot ? game.reservedUntil : null,
+    leaveStatus: effectiveReservedSlot ? game.leaveStatus : null,
     nickRed: game.nickRed,
     nickBlack: game.nickBlack,
     myNick: playerSocketId === game.hostSocketId
@@ -540,6 +695,8 @@ export function setupSocket(
 ): void {
   const disconnectGraceMs =
     options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+  const leaveGraceMs =
+    options.leaveGraceMs ?? DEFAULT_LEAVE_GRACE_MS;
   const turnDurationMs =
     options.turnDurationMs ?? DEFAULT_TURN_DURATION_MS;
   games = loadedGames;
@@ -550,6 +707,14 @@ export function setupSocket(
       // После рестарта сервера сокеты ещё не подключены — держим часы
       // на паузе и даём игрокам grace-период на восстановление сессии.
       game.pauseTimer();
+    }
+    if (game.reservedSlot && game.leaveStatus === 'grace') {
+      const delay = Math.max(0, (game.reservedUntil ?? Date.now()) - Date.now());
+      if (delay > 0) {
+        scheduleLeaveExpiry(io, roomId, game, delay);
+      } else {
+        game.leaveStatus = 'choice';
+      }
     }
     for (const socketId of [game.players.red, game.players.black]) {
       if (socketId && !isSocketOnline(io, socketId)) {
@@ -798,6 +963,14 @@ export function setupSocket(
           game.guestSocketId = socket.id;
         }
 
+        // Возвращение игрока, который ранее вышел из активной партии/серии:
+        // снимаем резерв слота и отменяем таймер выбора для соперника.
+        const roleColor = role === 'host' ? 'red' : 'black';
+        if (game.reservedSlot === roleColor) {
+          game.clearReservation();
+        }
+        clearLeaveTimer(roomId);
+
         socket.join(roomId);
         logger.info(`Player ${socket.id} reconnected to room ${roomId} as ${role}`);
 
@@ -863,6 +1036,9 @@ export function setupSocket(
         if (game.status !== 'playing') {
           return callback({ error: 'Игра не активна' });
         }
+        if (game.reservedSlot) {
+          return callback({ error: 'Игра приостановлена — один из игроков вышел' });
+        }
 
         // Повторный запрос от уже подключённого зрителя не занимает второй слот.
         if (socketData(socket).isSpectator && socketData(socket).spectatingRoom === roomId) {
@@ -923,6 +1099,9 @@ export function setupSocket(
         if (!game) return reply({ error: 'Игра не найдена' });
         if (!isSocketOnline(io, socket.id) || !isPlayer(game, socket.id)) {
           return reply({ error: 'Только игроки могут ходить' });
+        }
+        if (game.reservedSlot) {
+          return reply({ error: 'Соперник вышел из игры — дождитесь возвращения или присудите победу' });
         }
 
         // === REPLAY: запомнить начальную доску при первом ходе ===
@@ -992,6 +1171,9 @@ export function setupSocket(
         if (!isPlayer(game, socket.id)) {
           return callback({ error: 'Только игроки могут начать новый раунд' });
         }
+        if (game.reservedSlot) {
+          return callback({ error: 'Соперник вышел из игры' });
+        }
         const started = game.voteRestart(socket.id);
         if (started) {
           attachRoomTimer(io, roomId, game);
@@ -1023,6 +1205,9 @@ export function setupSocket(
         if (!game) return callback({ error: 'Игра не найдена' });
         if (!isPlayer(game, socket.id)) {
           return callback({ error: 'Только игроки могут сбросить игру' });
+        }
+        if (game.reservedSlot) {
+          return callback({ error: 'Соперник вышел из игры' });
         }
         const success = game.voteReset(socket.id);
         if (success) {
@@ -1057,6 +1242,9 @@ export function setupSocket(
           return callback({ error: 'Только игроки могут сдаться' });
         }
         if (game.status !== 'playing') return callback({ error: 'Игра не активна' });
+        if (game.reservedSlot) {
+          return callback({ error: 'Соперник вышел из игры — дождитесь возвращения или присудите победу' });
+        }
 
         const playerColor = game.players.red === socket.id ? 'red' : 'black';
         const opponent = playerColor === 'red' ? 'black' : 'red';
@@ -1074,9 +1262,15 @@ export function setupSocket(
     // --------------------------------------------------------
     // LEAVE ROOM
     // --------------------------------------------------------
-    socket.on('leave_room', (roomIdRaw: string) => {
+    socket.on('leave_room', (roomIdRaw: string, callback?: unknown) => {
+      const reply = (payload: unknown) => {
+        if (hasCallback(callback)) callback(payload);
+      };
       const roomId = normalizeRoomId(roomIdRaw);
-      if (!roomId) return;
+      if (!roomId) {
+        reply({ error: 'Некорректный roomId' });
+        return;
+      }
       logger.info(`leave_room from ${socket.id} in ${roomId}`);
       withRoomLock(roomId, () => {
         const game = games.get(roomId);
@@ -1093,26 +1287,72 @@ export function setupSocket(
             data.spectatingRoom = null;
             logger.info(`Spectator ${socket.id} left room ${roomId}`);
           }
+          reply({ success: true, reserved: false });
           return;
         }
 
         clearDisconnectTimer(roomId, socket.id);
 
-        const maxWins = game.maxWins;
-        const hostSkin = game.hostSkin;
-        const guestSkin = game.guestSkin;
-        const nickRed = game.nickRed;
-        const nickBlack = game.nickBlack;
-        const hostPlayerId = game.hostPlayerId;
-        const guestPlayerId = game.guestPlayerId;
-        const creatorPlayerId = game.creatorPlayerId;
-        const hostToken = game.hostToken;
-        const guestToken = game.guestToken;
-        const wasPrivate = game.isPrivate;
+        const leaveSocketRoom = () => {
+          socket.leave(roomId);
+          const leaveData = socketData(socket);
+          if (leaveData.spectatingRoom === roomId) {
+            leaveData.isSpectator = false;
+            leaveData.spectatingRoom = null;
+          }
+        };
 
-        // Останавливаем таймер старой игры, чтобы он не повлиял на новую.
-        game.stopTimer();
+        // Второй игрок уже вышел (его слот в резерве), теперь уходит и оставшийся —
+        // возвращаться некому, поэтому закрываем комнату.
+        if (game.reservedSlot) {
+          leaveSocketRoom();
+          notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+          finalizeRoom(roomId, game);
+          logger.info(`Room ${roomId} deleted (both players left)`);
+          reply({ success: true, reserved: false });
+          return;
+        }
 
+        const leavingColor: 'red' | 'black' = isRed ? 'red' : 'black';
+        const otherColor: 'red' | 'black' = isRed ? 'black' : 'red';
+        const otherSocketId = otherColor === 'red' ? game.players.red : game.players.black;
+
+        // Активная партия или незавершённая серия: сохраняем слот, счёт и токен,
+        // чтобы игрок успел вернуться, а оставшийся после таймаута получил выбор.
+        if (
+          isActiveMatchForLeave(game) &&
+          otherSocketId &&
+          isSocketOnline(io, otherSocketId)
+        ) {
+          if (isRed) {
+            game.players.red = undefined;
+            game.hostSocketId = null;
+          } else {
+            game.players.black = undefined;
+            game.guestSocketId = null;
+          }
+          leaveSocketRoom();
+
+          game.reservePlayer(leavingColor, leaveGraceMs);
+          scheduleLeaveExpiry(io, roomId, game, leaveGraceMs);
+          saveGame(roomId, game);
+          sendPersonalGameState(io, game);
+          sendSpectatorGameState(io, game);
+          logger.info(
+            `Room ${roomId}: ${leavingColor} player left, slot reserved for ${leaveGraceMs}ms`,
+          );
+          reply({
+            success: true,
+            reserved: true,
+            graceMs: leaveGraceMs,
+            graceEndsAt: game.reservedUntil,
+            serverNow: Date.now(),
+          });
+          return;
+        }
+
+        // Обычный выход (ожидание соперника, завершённая одиночная игра/серия):
+        // освобождаем слот и пересоздаём комнату ожидания.
         if (isRed) {
           game.players.red = undefined;
           game.hostSocketId = null;
@@ -1120,96 +1360,176 @@ export function setupSocket(
           game.players.black = undefined;
           game.guestSocketId = null;
         }
-
-        socket.leave(roomId);
-        const leaveData = socketData(socket);
-        if (leaveData.spectatingRoom === roomId) {
-          leaveData.isSpectator = false;
-          leaveData.spectatingRoom = null;
-        }
+        leaveSocketRoom();
 
         if (!game.players.red && !game.players.black) {
           notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
           finalizeRoom(roomId, game);
           logger.info(`Room ${roomId} deleted (empty)`);
-        } else if (!isSocketOnline(io, game.players.red || game.players.black)) {
+          reply({ success: true, reserved: false });
+          return;
+        }
+
+        const remainingSocketId = (game.players.red || game.players.black)!;
+        if (!isSocketOnline(io, remainingSocketId)) {
           // Оставшийся слот принадлежит уже отключённому игроку —
           // не создаём фантомную комнату, а освобождаем её.
           notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
           finalizeRoom(roomId, game);
           logger.info(`Room ${roomId} deleted (remaining player offline)`);
-        } else {
-          // Остался один игрок — пересоздаём игру
-          notifySpectatorsRoomClosed(io, roomId, 'Один из игроков покинул игру');
-
-          const remainingSocketId = (game.players.red || game.players.black)!;
-          const remainingSocket = io.sockets.sockets.get(remainingSocketId)!;
-          // Игрок вышел — сбрасываем индикатор набора у оставшегося.
-          remainingSocket.emit('opponent_typing', false);
-          // Новый соперник не должен видеть переписку с предыдущим.
-          chatMessages.delete(roomId);
-          const isRemainingRed = game.players.red === remainingSocketId;
-          const remainingPlayerId = isRemainingRed ? hostPlayerId : guestPlayerId;
-          const remainingToken = isRemainingRed ? hostToken : guestToken;
-
-          // Переносим владение комнатой на оставшегося игрока,
-          // чтобы лимит комнат не «тёк» и списывался с корректного игрока.
-          let newCreatorPlayerId = creatorPlayerId;
-          if (creatorPlayerId !== remainingPlayerId) {
-            if (creatorPlayerId) decrementUserRoomCount(creatorPlayerId);
-            newCreatorPlayerId = remainingPlayerId || '';
-            if (newCreatorPlayerId) incrementUserRoomCount(newCreatorPlayerId);
-          }
-
-          const newGame = new Game(maxWins, game.turnDuration);
-          newGame.roomId = roomId;
-          newGame.isPrivate = wasPrivate;
-          newGame.creatorPlayerId = newCreatorPlayerId;
-          newGame.hostSkin = hostSkin;
-          newGame.guestSkin = guestSkin;
-
-          if (isRemainingRed) {
-            newGame.players.red = remainingSocketId;
-            newGame.hostSocketId = remainingSocketId;
-            newGame.nickRed = nickRed;
-            newGame.hostPlayerId = hostPlayerId;
-            newGame.nickBlack = 'Ожидание...';
-            newGame.guestPlayerId = '';
-            newGame.guestSkin = 'sakura';
-            // Сохраняем токен оставшегося игрока для переподключения.
-            newGame.hostToken = remainingToken;
-            newGame.guestToken = null;
-          } else {
-            newGame.players.black = remainingSocketId;
-            newGame.guestSocketId = remainingSocketId;
-            newGame.nickBlack = nickBlack;
-            newGame.guestPlayerId = guestPlayerId;
-            newGame.nickRed = 'Ожидание...';
-            newGame.hostPlayerId = '';
-            newGame.hostSkin = 'sakura';
-            newGame.hostToken = null;
-            newGame.guestToken = remainingToken;
-          }
-
-          newGame.status = 'waiting';
-          newGame.currentPlayer = 'red';
-          newGame.turnStartedAt = Date.now();
-          newGame.turnDuration = game.turnDuration;
-          newGame.scores = { host: 0, guest: 0 };
-          newGame.roundFinished = false;
-          newGame.seriesWinner = null;
-          newGame.lastMove = null;
-          newGame.lastPickedTile = null;
-          newGame.board = initBoard();
-
-          attachRoomTimer(io, roomId, newGame);
-          games.set(roomId, newGame);
-          saveGame(roomId, newGame);
-
-          remainingSocket.emit('game_state', getClientGameState(newGame, remainingSocketId, io));
-          logger.info(`Room ${roomId} restarted after player left`);
+          reply({ success: true, reserved: false });
+          return;
         }
-      }).catch(err => logger.error('leave_room error', err));
+
+        const newGame = resetRoomForRemaining(
+          io,
+          roomId,
+          game,
+          remainingSocketId,
+          'Один из игроков покинул игру',
+        );
+        if (newGame) {
+          logger.info(`Room ${roomId} restarted after player left`);
+        } else {
+          notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+          finalizeRoom(roomId, game);
+        }
+        reply({ success: true, reserved: false });
+      }).catch(err => {
+        logger.error('leave_room error', err);
+        reply({ error: 'Не удалось выйти из комнаты' });
+      });
+    });
+
+    // --------------------------------------------------------
+    // WAIT FOR OPPONENT AFTER LEAVE GRACE
+    // --------------------------------------------------------
+    socket.on('wait_for_opponent', (roomIdRaw: string, callback) => {
+      if (!hasCallback(callback)) return;
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) {
+        return callback({ error: 'Некорректный roomId' });
+      }
+      withRoomLock(roomId, () => {
+        const game = games.get(roomId);
+        if (!game) return callback({ error: 'Игра не найдена' });
+        if (!game.reservedSlot || !game.leaveStatus) {
+          return callback({ error: 'Соперник не покидал игру' });
+        }
+        const remainingColor = game.reservedSlot === 'red' ? 'black' : 'red';
+        const remainingSocketId =
+          remainingColor === 'red' ? game.players.red : game.players.black;
+        if (!isPlayer(game, socket.id) || remainingSocketId !== socket.id) {
+          return callback({ error: 'Только оставшийся игрок может выбрать ожидание' });
+        }
+        if (game.leaveStatus === 'grace') {
+          return callback({ error: 'Подождите — соперник ещё может вернуться' });
+        }
+        if (game.leaveStatus !== 'waiting') {
+          game.leaveStatus = 'waiting';
+          saveGame(roomId, game);
+          sendPersonalGameState(io, game);
+          sendSpectatorGameState(io, game);
+          logger.info(`Room ${roomId}: remaining player chose to wait`);
+        }
+        callback({ success: true });
+      }).catch(err => {
+        logger.error('wait_for_opponent error', err);
+        callback({ error: 'Не удалось сохранить выбор' });
+      });
+    });
+
+    // --------------------------------------------------------
+    // CLAIM VICTORY AFTER OPPONENT LEFT
+    // --------------------------------------------------------
+    socket.on('claim_victory', (roomIdRaw: string, callback) => {
+      if (!hasCallback(callback)) return;
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) {
+        return callback({ error: 'Некорректный roomId' });
+      }
+      logger.info(`claim_victory from ${socket.id} in ${roomId}`);
+      withRoomLock(roomId, () => {
+        const game = games.get(roomId);
+        if (!game) return callback({ error: 'Игра не найдена' });
+        if (!game.reservedSlot || !game.leaveStatus) {
+          return callback({ error: 'Соперник не покидал игру' });
+        }
+        if (game.leaveStatus === 'grace') {
+          return callback({ error: 'Подождите — соперник ещё может вернуться' });
+        }
+        const remainingColor = game.reservedSlot === 'red' ? 'black' : 'red';
+        const remainingSocketId =
+          remainingColor === 'red' ? game.players.red : game.players.black;
+        if (!isPlayer(game, socket.id) || remainingSocketId !== socket.id) {
+          return callback({ error: 'Только оставшийся игрок может присудить победу' });
+        }
+        if (game.seriesWinner || game.status === 'waiting') {
+          return callback({ error: 'Серия уже завершена' });
+        }
+
+        const remainingSlot: 'host' | 'guest' = remainingColor === 'red' ? 'host' : 'guest';
+        const wasSingleGame = game.maxWins === 1;
+
+        game.stopTimer();
+        game.clearReservation();
+        game.winner = remainingColor;
+        if (wasSingleGame) {
+          if (remainingSlot === 'host') {
+            game.scores.host = Math.max(1, game.scores.host);
+          } else {
+            game.scores.guest = Math.max(1, game.scores.guest);
+          }
+          game.seriesWinner = null;
+          game.roundFinished = true;
+        } else {
+          if (remainingSlot === 'host') {
+            game.scores.host = game.maxWins;
+          } else {
+            game.scores.guest = game.maxWins;
+          }
+          game.seriesWinner = remainingSlot;
+          game.roundFinished = false;
+        }
+        game.status = 'finished';
+        game.roundResultHandled = true;
+
+        const gameOverData = buildGameOverData(game, remainingColor);
+        saveGameResult({
+          roomId,
+          gameId: game.gameId,
+          winner: remainingSlot,
+          players: { host: game.hostPlayerId, guest: game.guestPlayerId },
+          nicks: { host: game.nickRed, guest: game.nickBlack },
+          timestamp: Date.now(),
+          maxWins: game.maxWins,
+        }).catch(err => logger.error('saveGameResult failed', err));
+
+        socket.emit('game_over', gameOverData);
+        const newGame = resetRoomForRemaining(
+          io,
+          roomId,
+          game,
+          socket.id,
+          'Серия завершена — ожидание нового соперника',
+        );
+        if (!newGame) {
+          notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+          finalizeRoom(roomId, game);
+          return callback({ error: 'Не удалось подготовить комнату' });
+        }
+        logger.info(
+          `Room ${roomId}: victory awarded to ${remainingSlot} after opponent left`,
+        );
+        callback({
+          success: true,
+          awarded: true,
+          seriesWinner: wasSingleGame ? null : remainingSlot,
+        });
+      }).catch(err => {
+        logger.error('claim_victory error', err);
+        callback({ error: 'Не удалось присудить победу' });
+      });
     });
 
     // --------------------------------------------------------
@@ -1249,7 +1569,7 @@ export function setupSocket(
           const otherConnected = isSocketOnline(io, otherSocketId);
           // Если партия уже завершена и второй игрок тоже не в сети,
           // комнату можно освобождать (реванш уже некому запросить).
-          if (game.status === 'finished' && !otherConnected) {
+          if (game.status === 'finished' && !otherConnected && !game.reservedSlot) {
             notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
             finalizeRoom(roomId, game);
             continue;
@@ -1337,9 +1657,9 @@ export function setupSocket(
         const blackOnline = isSocketOnline(io, game.players.black);
         const onlineCount = (redOnline ? 1 : 0) + (blackOnline ? 1 : 0);
 
-        // Завершённые комнаты не показываем в списке открытых:
-        // в них нельзя войти, а одиночная игра ещё ждёт реванша игроков.
-        if (!game.isPrivate && game.status !== 'finished' && onlineCount > 0) {
+        // Завершённые комнаты и комнаты с вышедшим игроком не показываем
+        // в списке открытых: войти в них нельзя.
+        if (!game.isPrivate && game.status !== 'finished' && !game.reservedSlot && onlineCount > 0) {
           rooms.push({
             roomId,
             players: `${onlineCount}/2`,

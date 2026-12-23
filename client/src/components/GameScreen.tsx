@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import Board from './Board';
 import Timer from './Timer';
@@ -27,6 +27,8 @@ interface GameScreenProps {
   onForfeit: () => void;
   onRestartRound: () => void;
   onStartNewSeries: () => void;
+  onWaitForOpponent: () => void;
+  onClaimVictory: () => void;
   onOpenSettings: () => void;
 }
 
@@ -49,15 +51,92 @@ const GameScreen: React.FC<GameScreenProps> = ({
   onForfeit,
   onRestartRound,
   onStartNewSeries,
+  onWaitForOpponent,
+  onClaimVictory,
   onOpenSettings,
 }) => {
   const isSpectator = !gameState.myColor;
-  const canRestart = gameState.roundFinished && !waitingRestart;
-  const canStartNewSeries = !!gameState.seriesWinner && !waitingRestart;
+  const opponentLeft = !!gameState.opponentLeft && !isSpectator;
+  const leaveStatus = gameState.leaveStatus ?? null;
+  const [graceLeftSec, setGraceLeftSec] = useState(0);
+
+  useEffect(() => {
+    if (!opponentLeft || leaveStatus !== 'grace') {
+      setGraceLeftSec(0);
+      return;
+    }
+    const remainingMs = Math.max(
+      0,
+      (gameState.opponentLeftGraceEndsAt ?? 0) - (gameState.serverNow ?? Date.now()),
+    );
+    const deadline = Date.now() + remainingMs;
+    const tick = () => {
+      setGraceLeftSec(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [
+    opponentLeft,
+    leaveStatus,
+    gameState.opponentLeftGraceEndsAt,
+    gameState.serverNow,
+  ]);
+
+  const canRestart = gameState.roundFinished && !waitingRestart && !opponentLeft;
+  const canStartNewSeries = !!gameState.seriesWinner && !waitingRestart && !opponentLeft;
   const roundActionLabel = getRoundActionLabel(gameState.maxWins, null);
   const newSeriesLabel = getRoundActionLabel(gameState.maxWins, gameState.seriesWinner);
   const seriesStatusText = getSeriesStatusText(gameState);
-  const showGameOverBlock = !!personalGameOver || !!gameState.seriesWinner;
+  const showWaitingForOpponent =
+    gameState.status === 'waiting' && !isSpectator && !opponentLeft;
+  const showGameOverBlock =
+    !!personalGameOver ||
+    !!gameState.seriesWinner ||
+    opponentLeft ||
+    showWaitingForOpponent;
+
+  const leaveNotice = opponentLeft ? (
+    <div style={styles.leaveNotice}>
+      {leaveStatus === 'grace' && (
+        <>
+          <p style={{ margin: '0 0 6px' }} role="status" aria-live="polite">
+            Соперник вышел из игры.
+          </p>
+          <p style={{ ...styles.leaveNoticeHint, margin: 0 }}>
+            Ожидание возвращения: {graceLeftSec}с
+          </p>
+        </>
+      )}
+      {leaveStatus === 'choice' && (
+        <>
+          <p style={{ margin: '0 0 10px' }} role="status" aria-live="polite">
+            Соперник не вернулся. Что сделать?
+          </p>
+          <div style={styles.buttonRow}>
+            <button onClick={onWaitForOpponent} style={styles.actionBtn}>
+              Ждать
+            </button>
+            <button onClick={onClaimVictory} style={styles.actionBtn}>
+              Присудить победу и ждать нового противника
+            </button>
+          </div>
+        </>
+      )}
+      {leaveStatus === 'waiting' && (
+        <>
+          <p style={{ margin: '0 0 10px' }} role="status" aria-live="polite">
+            Ожидание возвращения соперника…
+          </p>
+          <div style={styles.buttonRow}>
+            <button onClick={onClaimVictory} style={styles.actionBtn}>
+              Присудить победу
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null;
 
   if (isMobile) {
     return (
@@ -145,7 +224,25 @@ const GameScreen: React.FC<GameScreenProps> = ({
           )}
           {showGameOverBlock && (
             <div style={styles.gameOverBlock}>
-              <p style={styles.message} role="status" aria-live="polite">{personalGameOver ?? 'Серия завершена.'}</p>
+              {(personalGameOver || gameState.seriesWinner) && (
+                <p style={styles.message} role="status" aria-live="polite">
+                  {personalGameOver ?? 'Серия завершена.'}
+                </p>
+              )}
+              {leaveNotice}
+              {showWaitingForOpponent && (
+                <p
+                  style={{
+                    fontSize: 13,
+                    color: 'var(--secondary-text)',
+                    margin: personalGameOver ? '6px 0 0' : 0,
+                  }}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {personalGameOver ? 'Ожидание нового соперника…' : 'Ожидание соперника…'}
+                </p>
+              )}
               {canRestart && (
                 <button onClick={onRestartRound} style={styles.actionBtn}>
                   {roundActionLabel}
@@ -161,7 +258,7 @@ const GameScreen: React.FC<GameScreenProps> = ({
           )}
           <div style={styles.mobileButtonRow}>
             <button onClick={onBackToMenu} style={styles.actionBtn}>Меню</button>
-            {gameState.status === 'playing' && !isSpectator && (
+            {gameState.status === 'playing' && !isSpectator && !opponentLeft && (
               <button onClick={onForfeit} style={{ ...styles.actionBtn, backgroundColor: '#b5651d' }}>Сдаться</button>
             )}
             <button onClick={onOpenSettings} style={{ ...styles.actionBtn, backgroundColor: 'var(--game-btn-bg)' }}>Настройки</button>
@@ -253,7 +350,25 @@ const GameScreen: React.FC<GameScreenProps> = ({
           </div>
           {showGameOverBlock && (
             <div style={styles.gameOverBlock}>
-              <p style={styles.message} role="status" aria-live="polite">{personalGameOver ?? 'Серия завершена.'}</p>
+              {(personalGameOver || gameState.seriesWinner) && (
+                <p style={styles.message} role="status" aria-live="polite">
+                  {personalGameOver ?? 'Серия завершена.'}
+                </p>
+              )}
+              {leaveNotice}
+              {showWaitingForOpponent && (
+                <p
+                  style={{
+                    fontSize: 13,
+                    color: 'var(--secondary-text)',
+                    margin: personalGameOver ? '6px 0 0' : 0,
+                  }}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {personalGameOver ? 'Ожидание нового соперника…' : 'Ожидание соперника…'}
+                </p>
+              )}
               {canRestart && (
                 <button onClick={onRestartRound} style={styles.actionBtn}>
                   {roundActionLabel}
@@ -269,7 +384,7 @@ const GameScreen: React.FC<GameScreenProps> = ({
           )}
           <div style={styles.buttonRow}>
             <button onClick={onBackToMenu} style={styles.actionBtn} title="Выйти в главное меню">Выйти в меню</button>
-            {gameState.status === 'playing' && !isSpectator && (
+            {gameState.status === 'playing' && !isSpectator && !opponentLeft && (
               <button onClick={onForfeit} style={{ ...styles.actionBtn, backgroundColor: '#b5651d' }} title="Сдаться">Сдаться</button>
             )}
             <button onClick={onOpenSettings} style={{ ...styles.actionBtn, backgroundColor: 'var(--game-btn-bg)' }} title="Настройки">Настройки</button>
