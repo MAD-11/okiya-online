@@ -80,6 +80,8 @@ const Game: React.FC = () => {
   const [shakeBoard, setShakeBoard] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinCode, setJoinCode] = useState('');
+  const [leftGame, setLeftGame] = useState<{ roomId: string; deadline: number } | null>(null);
+  const [leftGameSeconds, setLeftGameSeconds] = useState(0);
   const joinInputRef = useRef<HTMLInputElement>(null);
   const messageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showRules, setShowRules] = useState(false);
@@ -114,6 +116,31 @@ const Game: React.FC = () => {
       if (messageTimerRef.current) clearTimeout(messageTimerRef.current);
     };
   }, []);
+
+  // Пока слот игрока зарезервирован после выхода, даём вернуться в партию
+  // в течение grace-периода. По истечении срока очищаем сохранённую сессию.
+  useEffect(() => {
+    if (!leftGame) {
+      setLeftGameSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = leftGame.deadline - Date.now();
+      if (remaining <= 0) {
+        const saved = readSavedRoomSession(localStorage);
+        if (saved?.roomId === leftGame.roomId) {
+          clearSavedRoomSession(localStorage);
+        }
+        setLeftGame(null);
+        setLeftGameSeconds(0);
+        return;
+      }
+      setLeftGameSeconds(Math.ceil(remaining / 1000));
+    };
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [leftGame]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -158,10 +185,41 @@ const Game: React.FC = () => {
 
   const handleConfirmExit = () => {
     setConfirmExitOpen(false);
-    if (socket && roomId) {
-      socket.emit('leave_room', roomId);
+    const exitingRoomId = roomId;
+    const activeGame = !!gameState && gameState.status !== 'waiting';
+
+    if (socket && exitingRoomId) {
+      if (activeGame) {
+        socket.emit('leave_room', exitingRoomId, (res: any) => {
+          if (res?.reserved) {
+            const saved = readSavedRoomSession(localStorage);
+            if (saved?.roomId === exitingRoomId) {
+              const graceMs = typeof res.graceMs === 'number'
+                ? res.graceMs
+                : Math.max(0, (res.graceEndsAt ?? 0) - (res.serverNow ?? Date.now()));
+              setLeftGame({
+                roomId: exitingRoomId,
+                deadline: Date.now() + Math.max(0, graceMs),
+              });
+            } else {
+              clearSavedRoom();
+            }
+          } else {
+            clearSavedRoom();
+            setLeftGame(null);
+            if (res?.error) setMessage(res.error);
+          }
+        });
+      } else {
+        socket.emit('leave_room', exitingRoomId);
+        clearSavedRoom();
+        setLeftGame(null);
+      }
+    } else {
+      clearSavedRoom();
+      setLeftGame(null);
     }
-    clearSavedRoom();
+
     setGameState(null);
     setRoomId(null);
     setMessage('');
@@ -169,6 +227,28 @@ const Game: React.FC = () => {
     setWaitingRestart(false);
     setReconnecting(false);
     setOpponentTyping(false);
+  };
+
+  const handleReturnToGame = () => {
+    const saved = readSavedRoomSession(localStorage);
+    if (!saved || !socket) {
+      setLeftGame(null);
+      return;
+    }
+    socket.emit('reconnect_room', saved.roomId, saved.playerToken, (res: any) => {
+      if (res?.error) {
+        clearSavedRoom();
+        setLeftGame(null);
+        setMessage(res.error);
+        return;
+      }
+      setLeftGame(null);
+      setRoomId(saved.roomId);
+      setMessage('');
+      setPersonalGameOver(null);
+      setWaitingRestart(false);
+      setOpponentTyping(false);
+    });
   };
 
   const copyRoomCode = () => {
@@ -260,6 +340,7 @@ const Game: React.FC = () => {
     socket?.emit('create_room', { maxWins, playerId, nick: n, skin: localSkin, isPrivate }, (res: any) => {
       if (res.roomId) {
         saveRoomSession(localStorage, res.roomId, res.playerToken);
+        setLeftGame(null);
         setRoomId(res.roomId);
         setGameState(res.state);
         setMessage('');
@@ -285,6 +366,7 @@ const Game: React.FC = () => {
         setMessage(res.error);
       } else {
         saveRoomSession(localStorage, id, res.playerToken);
+        setLeftGame(null);
         setRoomId(id);
         setGameState(res.state);
         setMessage('');
@@ -310,6 +392,7 @@ const Game: React.FC = () => {
       // Зритель не сохраняет token — при F5 не переподключится
       localStorage.setItem(STORAGE_KEYS.roomId, roomIdToSpectate);
       localStorage.removeItem(STORAGE_KEYS.playerToken);
+      setLeftGame(null);
       setRoomId(roomIdToSpectate);
       setGameState(res.state);
       setMessage('');
@@ -324,6 +407,10 @@ const Game: React.FC = () => {
   const handleCellClick = useCallback((row: number, col: number) => {
     initAudio();
     if (!socket || !roomId || !gameState || gameState.status !== 'playing') return;
+    if (gameState.opponentLeft) {
+      setMessage('Соперник вышел из игры — дождитесь возвращения или присудите победу');
+      return;
+    }
     if (gameState.myColor !== gameState.currentPlayer) {
       setMessage('Сейчас не ваш ход');
       return;
@@ -363,6 +450,20 @@ const Game: React.FC = () => {
     }
   };
 
+  const handleWaitForOpponent = () => {
+    if (!socket || !roomId) return;
+    socket.emit('wait_for_opponent', roomId, (res: any) => {
+      if (res?.error) setMessage(res.error);
+    });
+  };
+
+  const handleClaimVictory = () => {
+    if (!socket || !roomId) return;
+    socket.emit('claim_victory', roomId, (res: any) => {
+      if (res?.error) setMessage(res.error);
+    });
+  };
+
   const handleChatSend = (text: string) => {
     if (socket && roomId) {
       socket.emit('chat_message', roomId, text);
@@ -383,7 +484,9 @@ const Game: React.FC = () => {
 
     const onGameState = (state: GameState) => {
       const prev = gameStateRef.current;
-      if (state.status !== 'finished' && prev?.status === 'finished') {
+      // Очищаем прошлый итог только когда реально стартовала новая партия,
+      // а не при переходе в ожидание нового соперника после присуждения победы.
+      if (state.status === 'playing' && prev?.status !== 'playing') {
         setPersonalGameOver(null);
         setWaitingRestart(false);
         setMessage('');
@@ -425,7 +528,8 @@ const Game: React.FC = () => {
 
     const onRoomClosed = (data: { reason: string }) => {
       setMessage(`Комната закрыта: ${data.reason}`);
-      clearSavedRoomSession(localStorage);
+      clearSavedRoom();
+      setLeftGame(null);
       setGameState(null);
       setRoomId(null);
       setPersonalGameOver(null);
@@ -439,6 +543,7 @@ const Game: React.FC = () => {
       // автоматически из устаревшей вкладки.
       suppressReconnectRef.current = true;
       setMessage('Игра открыта в другом окне');
+      setLeftGame(null);
       setGameState(null);
       setRoomId(null);
       setPersonalGameOver(null);
@@ -530,6 +635,8 @@ const Game: React.FC = () => {
         onForfeit={handleForfeit}
         onRestartRound={handleRestartRound}
         onStartNewSeries={handleStartNewSeries}
+        onWaitForOpponent={handleWaitForOpponent}
+        onClaimVictory={handleClaimVictory}
         onOpenSettings={() => setShowSettings(true)}
       />
     );
@@ -541,6 +648,14 @@ const Game: React.FC = () => {
         <div style={styles.offlineBanner}>
           <span style={{ fontSize: '16px', marginRight: '8px' }}>📡</span>
           Нет подключения — игра приостановлена
+        </div>
+      )}
+      {!gameState && leftGame && (
+        <div style={styles.returnBanner} role="status" aria-live="polite">
+          <span>Вы вышли из партии. Можно вернуться: {leftGameSeconds}с</span>
+          <button onClick={handleReturnToGame} style={styles.actionBtn}>
+            Вернуться в игру
+          </button>
         </div>
       )}
       {showOnboarding && (
