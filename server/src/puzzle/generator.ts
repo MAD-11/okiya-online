@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import { Board, Tile, Plant, Symbol, Cell } from '../game/types';
 import { Puzzle, PuzzleDifficulty } from './types';
 
+type Rng = () => number;
+
 const PLANTS: Plant[] = ['sakura', 'iris', 'pine', 'maple'];
 const SYMBOLS: Symbol[] = ['sun', 'bird', 'rain', 'tanzaku'];
 
@@ -32,17 +34,17 @@ const SQUARES: Array<Array<[number, number]>> = [
 
 const ALL_WINNING = [...LINES, ...SQUARES];
 
-function shuffle<T>(arr: T[]): T[] {
+function shuffle<T>(arr: T[], rng: Rng = Math.random): T[] {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
 }
 
-function pick<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
+function pick<T>(arr: T[], rng: Rng = Math.random): T {
+  return arr[Math.floor(rng() * arr.length)];
 }
 
 function generateId(): string {
@@ -61,15 +63,15 @@ function emptyBoard(): Board {
 
 // Возвращает tile, который совпадает с исходным по одному признаку,
 // но не является тем же самым tile (другое растение или другой символ).
-function makeMatchingTile(tile: Tile): Tile {
-  if (Math.random() < 0.5) {
+function makeMatchingTile(tile: Tile, rng: Rng = Math.random): Tile {
+  if (rng() < 0.5) {
     return {
       plant: tile.plant,
-      symbol: pick(SYMBOLS.filter(s => s !== tile.symbol)),
+      symbol: pick(SYMBOLS.filter(s => s !== tile.symbol), rng),
     };
   }
   return {
-    plant: pick(PLANTS.filter(p => p !== tile.plant)),
+    plant: pick(PLANTS.filter(p => p !== tile.plant), rng),
     symbol: tile.symbol,
   };
 }
@@ -78,12 +80,13 @@ function makeMatchingTile(tile: Tile): Tile {
 function fillWithTiles(
   board: Board,
   cells: Array<[number, number]>,
-  used: Set<string>
+  used: Set<string>,
+  rng: Rng = Math.random,
 ): void {
   for (const [r, c] of cells) {
     let tile: Tile;
     do {
-      tile = { plant: pick(PLANTS), symbol: pick(SYMBOLS) };
+      tile = { plant: pick(PLANTS, rng), symbol: pick(SYMBOLS, rng) };
     } while (used.has(`${tile.plant}/${tile.symbol}`));
     used.add(`${tile.plant}/${tile.symbol}`);
     board[r][c] = tile;
@@ -95,9 +98,9 @@ function fillWithTiles(
 // Количество камней: 3 red (в линии) + 3 black (вне линии) = 6
 // Это соответствует ходу красных: red = black = 3, сейчас 4-й ход red.
 // ============================================================
-export function generateWinIn1(): Puzzle {
-  const line = pick(ALL_WINNING);
-  const gapIdx = Math.floor(Math.random() * 4);
+export function generateWinIn1(rng: Rng = Math.random): Puzzle {
+  const line = pick(ALL_WINNING, rng);
+  const gapIdx = Math.floor(rng() * 4);
   const gapCell = line[gapIdx];
 
   const board = emptyBoard();
@@ -111,12 +114,12 @@ export function generateWinIn1(): Puzzle {
   }
 
   // Фишка-ответ в гэпе
-  const answerTile: Tile = { plant: pick(PLANTS), symbol: pick(SYMBOLS) };
+  const answerTile: Tile = { plant: pick(PLANTS, rng), symbol: pick(SYMBOLS, rng) };
   board[gapCell[0]][gapCell[1]] = answerTile;
 
   // lastPickedTile: совпадает с ответом, но это другая фишка
   // (её взял чёрный на прошлом ходу)
-  const lastPickedTile = makeMatchingTile(answerTile);
+  const lastPickedTile = makeMatchingTile(answerTile, rng);
 
   // 3 чёрных камня вне линии
   const freeCells: Array<[number, number]> = [];
@@ -125,7 +128,7 @@ export function generateWinIn1(): Puzzle {
       if (board[r][c] === null) freeCells.push([r, c]);
     }
   }
-  const shuffled = shuffle(freeCells);
+  const shuffled = shuffle(freeCells, rng);
   for (let i = 0; i < 3; i++) {
     const [r, c] = shuffled[i];
     board[r][c] = 'black';
@@ -136,7 +139,7 @@ export function generateWinIn1(): Puzzle {
     `${answerTile.plant}/${answerTile.symbol}`,
     `${lastPickedTile.plant}/${lastPickedTile.symbol}`,
   ]);
-  fillWithTiles(board, shuffled.slice(3), used);
+  fillWithTiles(board, shuffled.slice(3), used, rng);
 
   return {
     id: generateId(),
@@ -155,9 +158,9 @@ export function generateWinIn1(): Puzzle {
 // red = black = 3, сейчас ход red. Нужно взять фишку из гэпа
 // чёрных, чтобы заблокировать победу.
 // ============================================================
-export function generateBlockPuzzle(): Puzzle {
-  const line = pick(ALL_WINNING);
-  const gapIdx = Math.floor(Math.random() * 4);
+export function generateBlockPuzzle(rng: Rng = Math.random): Puzzle {
+  const line = pick(ALL_WINNING, rng);
+  const gapIdx = Math.floor(rng() * 4);
   const gapCell = line[gapIdx];
 
   const board = emptyBoard();
@@ -171,11 +174,11 @@ export function generateBlockPuzzle(): Puzzle {
   }
 
   // Фишка-ответ в гэпе (эту надо взять, чтобы заблокировать)
-  const gapTile: Tile = { plant: pick(PLANTS), symbol: pick(SYMBOLS) };
+  const gapTile: Tile = { plant: pick(PLANTS, rng), symbol: pick(SYMBOLS, rng) };
   board[gapCell[0]][gapCell[1]] = gapTile;
 
   // lastPickedTile: совпадает с gapTile, но другая фишка
-  const lastPickedTile = makeMatchingTile(gapTile);
+  const lastPickedTile = makeMatchingTile(gapTile, rng);
 
   // 3 красных камня вне линии
   const freeCells: Array<[number, number]> = [];
@@ -184,7 +187,7 @@ export function generateBlockPuzzle(): Puzzle {
       if (board[r][c] === null) freeCells.push([r, c]);
     }
   }
-  const shuffled = shuffle(freeCells);
+  const shuffled = shuffle(freeCells, rng);
   for (let i = 0; i < 3; i++) {
     const [r, c] = shuffled[i];
     board[r][c] = 'red';
@@ -195,7 +198,7 @@ export function generateBlockPuzzle(): Puzzle {
     `${gapTile.plant}/${gapTile.symbol}`,
     `${lastPickedTile.plant}/${lastPickedTile.symbol}`,
   ]);
-  fillWithTiles(board, shuffled.slice(3), used);
+  fillWithTiles(board, shuffled.slice(3), used, rng);
 
   return {
     id: generateId(),
@@ -208,7 +211,32 @@ export function generateBlockPuzzle(): Puzzle {
   };
 }
 
-export function generatePuzzle(difficulty: PuzzleDifficulty): Puzzle {
-  if (difficulty === 1) return generateWinIn1();
-  return generateBlockPuzzle();
+export function generatePuzzle(difficulty: PuzzleDifficulty, rng: Rng = Math.random): Puzzle {
+  if (difficulty === 1) return generateWinIn1(rng);
+  return generateBlockPuzzle(rng);
+}
+
+function createSeededRng(seed: string): Rng {
+  const digest = crypto.createHash('sha256').update(seed).digest();
+  let state = digest.readUInt32LE(0) || 1;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+}
+
+export function getDailyDifficulty(date: string): PuzzleDifficulty {
+  const day = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86_400_000);
+  return Number.isFinite(day) && Math.abs(day) % 2 === 1 ? 2 : 1;
+}
+
+/**
+ * Детерминированный пазл дня: одинаковый для всех игроков и переживает
+ * перезапуск сервера. Сложность чередуется по дням.
+ */
+export function generateDailyPuzzle(date: string): Puzzle {
+  const difficulty = getDailyDifficulty(date);
+  const rng = createSeededRng(`okiya-daily-${difficulty}-${date}`);
+  const puzzle = difficulty === 1 ? generateWinIn1(rng) : generateBlockPuzzle(rng);
+  return { ...puzzle, id: `daily-${date}` };
 }

@@ -49,6 +49,54 @@ export type ValidMoves = boolean[][];
 export type PuzzleDifficulty = 1 | 2;
 export type PuzzleType = 'win' | 'block';
 
+export type PuzzleMode =
+  | { kind: 'daily' }
+  | { kind: 'practice'; difficulty: PuzzleDifficulty };
+
+export interface DailyPuzzleInfo {
+  date: string;
+  solvedToday: boolean;
+  streak: number;
+  bestStreak: number;
+  totalDaily: number;
+}
+
+export interface ProfileStats {
+  games: number;
+  wins: number;
+  draws: number;
+  rating: number;
+  puzzlesSolved: number;
+  dailyStreak: number;
+  bestDailyStreak: number;
+  dailySolvedToday: boolean;
+  dailyTotal: number;
+  history: Array<{
+    roomId: string;
+    gameId?: string;
+    winner: 'host' | 'guest' | 'draw';
+    players: { host: string; guest: string };
+    nicks?: { host: string; guest: string };
+    timestamp: number;
+    maxWins: number;
+  }>;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  playerId: string;
+  nick: string;
+  rating: number;
+  puzzlesSolved: number;
+  dailyStreak: number;
+}
+
+export interface LeaderboardData {
+  mode: 'rating' | 'puzzles';
+  entries: LeaderboardEntry[];
+  me: LeaderboardEntry | null;
+}
+
 export interface Puzzle {
   id: string;
   difficulty: PuzzleDifficulty;

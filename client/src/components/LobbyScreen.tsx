@@ -11,6 +11,7 @@ interface LobbyScreenProps {
   onOpenJoin: () => void;
   onOpenRooms: () => void;
   onOpenProfile: () => void;
+  onOpenLeaderboard: () => void;
   onOpenSettings: () => void;
   onOpenRules: () => void;
   onOpenPuzzles: () => void;
@@ -25,6 +26,7 @@ const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onOpenJoin,
   onOpenRooms,
   onOpenProfile,
+  onOpenLeaderboard,
   onOpenSettings,
   onOpenRules,
   onOpenPuzzles,
@@ -159,6 +161,7 @@ const LobbyScreen: React.FC<LobbyScreenProps> = ({
         {/* ═══════════════════════════════════════════════ */}
         <div style={styles.lobbyFooter}>
           <button onClick={onOpenProfile} className="flat-btn" style={styles.textBtn} title="Просмотр статистики">👤 Профиль</button>
+          <button onClick={onOpenLeaderboard} className="flat-btn" style={styles.textBtn} title="Таблица лидеров">🏆 Лидеры</button>
           <button onClick={onOpenSettings} className="flat-btn" style={styles.textBtn} title="Настройки игры">⚙️ Настройки</button>
           <button onClick={onOpenRules} className="flat-btn" style={styles.textBtn} title="Правила игры">📖 Правила</button>
         </div>

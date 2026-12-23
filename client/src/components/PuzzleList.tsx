@@ -1,16 +1,45 @@
-import React, { useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Socket } from 'socket.io-client';
 import { PuzzleDifficulty } from '../types/game';
 import { useModalA11y } from '../hooks/useModalA11y';
 
 interface PuzzleListProps {
   onSelect: (difficulty: PuzzleDifficulty) => void;
+  onSelectDaily: () => void;
   onClose: () => void;
+  socket: Socket | null;
+  playerId: string;
 }
 
-const PuzzleList: React.FC<PuzzleListProps> = ({ onSelect, onClose }) => {
+const PuzzleList: React.FC<PuzzleListProps> = ({
+  onSelect,
+  onSelectDaily,
+  onClose,
+  socket,
+  playerId,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useModalA11y(containerRef, onClose);
+  const [daily, setDaily] = useState<{
+    solvedToday: boolean;
+    streak: number;
+    bestStreak: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!socket || !playerId) return;
+    let cancelled = false;
+    socket.emit('get_profile', playerId, (data: any) => {
+      if (cancelled || !data) return;
+      setDaily({
+        solvedToday: !!data.dailySolvedToday,
+        streak: typeof data.dailyStreak === 'number' ? data.dailyStreak : 0,
+        bestStreak: typeof data.bestDailyStreak === 'number' ? data.bestDailyStreak : 0,
+      });
+    });
+    return () => { cancelled = true; };
+  }, [socket, playerId]);
   const levels: Array<{
     value: PuzzleDifficulty;
     icon: string;
@@ -47,6 +76,22 @@ const PuzzleList: React.FC<PuzzleListProps> = ({ onSelect, onClose }) => {
       <p style={styles.subtitle}>Тренируй тактику на реальных позициях</p>
 
       <div style={styles.grid}>
+        <button
+          onClick={onSelectDaily}
+          className="difficulty-hover"
+          style={{ ...styles.card, ...styles.dailyCard, borderColor: 'rgba(232, 165, 192, 0.55)' }}
+        >
+          <span style={styles.cardEmoji}>📅</span>
+          <span style={styles.cardTitle}>Ежедневный пазл</span>
+          <span style={styles.cardDesc}>
+            {daily
+              ? daily.solvedToday
+                ? `Сегодня решён ✅ · серия ${daily.streak}`
+                : `Серия: ${daily.streak} · рекорд: ${daily.bestStreak}`
+              : 'Один пазл для всех каждый день'}
+          </span>
+        </button>
+
         {levels.map(lvl => (
           <button
             key={lvl.value}
@@ -127,6 +172,10 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'all 0.2s',
     backdropFilter: 'blur(20px)',
     WebkitBackdropFilter: 'blur(20px)',
+  },
+  dailyCard: {
+    gridColumn: '1 / -1',
+    background: 'rgba(232, 165, 192, 0.08)',
   },
   cardEmoji: { fontSize: '40px', lineHeight: 1 },
   cardTitle: { fontSize: '15px', fontWeight: 600, letterSpacing: '0.3px', textAlign: 'center' },

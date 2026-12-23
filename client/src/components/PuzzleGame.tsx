@@ -3,13 +3,13 @@ import { Socket } from 'socket.io-client';
 import Board from './Board';
 import LastPickedTile from './LastPickedTile';
 import { isValidMove } from '../game/gameLogic';
-import { Puzzle, PuzzleDifficulty, Tile, Board as BoardType } from '../types/game';
+import { Board as BoardType, Puzzle, PuzzleDifficulty, PuzzleMode, Tile } from '../types/game';
 import { playMoveSound, playWinSound, initAudio } from '../utils/sound';
 import { useTheme } from '../contexts/ThemeContext';
 import { useModalA11y } from '../hooks/useModalA11y';
 
 interface PuzzleGameProps {
-  difficulty: PuzzleDifficulty;
+  mode: PuzzleMode;
   playerId: string;
   socket: Socket | null;
   onChangeDifficulty: () => void;
@@ -21,14 +21,22 @@ const difficultyLabel: Record<PuzzleDifficulty, string> = {
   2: '🔴 Заблокируй соперника',
 };
 
+interface DailyState {
+  streak: number;
+  bestStreak: number;
+  solvedToday: boolean;
+}
+
 const PuzzleGame: React.FC<PuzzleGameProps> = ({
-  difficulty,
+  mode,
   playerId,
   socket,
   onChangeDifficulty,
   onClose,
 }) => {
   const { skin } = useTheme();
+  const isDaily = mode.kind === 'daily';
+  const practiceDifficulty = mode.kind === 'practice' ? mode.difficulty : null;
   const [puzzle, setPuzzle] = useState<Puzzle | null>(null);
   const [board, setBoard] = useState<BoardType | null>(null);
   const [lastPickedTile, setLastPickedTile] = useState<Tile | null>(null);
@@ -37,6 +45,7 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [totalSolved, setTotalSolved] = useState<number | null>(null);
+  const [daily, setDaily] = useState<DailyState | null>(null);
   const [showHint, setShowHint] = useState(false);
   const requestSeqRef = useRef(0);
   const solvingRef = useRef(false);
@@ -57,8 +66,10 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
     setSolved(false);
     setMessage('');
     setShowHint(false);
+    setTotalSolved(null);
+    setDaily(null);
 
-    socket.emit('puzzle:request', { difficulty, playerId }, (res: any) => {
+    const onResponse = (res: any) => {
       if (seq !== requestSeqRef.current) return;
       setLoading(false);
       if (res?.error) {
@@ -73,8 +84,27 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
       setPuzzle(p);
       setBoard(p.board.map(row => [...row]));
       setLastPickedTile(p.lastPickedTile);
-    });
-  }, [socket, difficulty, playerId]);
+
+      if (isDaily) {
+        const solvedToday = !!res.solvedToday;
+        setDaily({
+          streak: typeof res.streak === 'number' ? res.streak : 0,
+          bestStreak: typeof res.bestStreak === 'number' ? res.bestStreak : 0,
+          solvedToday,
+        });
+        if (solvedToday) {
+          setSolved(true);
+          setMessage('✅ Сегодняшний пазл уже решён');
+        }
+      }
+    };
+
+    if (isDaily) {
+      socket.emit('puzzle:daily:request', { playerId }, onResponse);
+    } else {
+      socket.emit('puzzle:request', { difficulty: practiceDifficulty, playerId }, onResponse);
+    }
+  }, [socket, isDaily, practiceDifficulty, playerId]);
 
   useEffect(() => {
     requestPuzzle();
@@ -100,13 +130,26 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
     // Решение проверяет сервер — он источник правды
     const seq = requestSeqRef.current;
     solvingRef.current = true;
+    const event = isDaily ? 'puzzle:daily:solved' : 'puzzle:solved';
     socket.emit(
-      'puzzle:solved',
+      event,
       { puzzleId: puzzle.id, playerId, row, col },
       (res: any) => {
         if (seq !== requestSeqRef.current) return;
         solvingRef.current = false;
         if (res?.error) {
+          if (isDaily && res.alreadySolved) {
+            setSolved(true);
+            setMessage('✅ Сегодняшний пазл уже решён');
+            setDaily(prev => prev
+              ? {
+                  streak: typeof res.dailyStreak === 'number' ? res.dailyStreak : prev.streak,
+                  bestStreak: typeof res.bestDailyStreak === 'number' ? res.bestDailyStreak : prev.bestStreak,
+                  solvedToday: true,
+                }
+              : prev);
+            return;
+          }
           setMessage(`❌ ${res.error}`);
           return;
         }
@@ -119,17 +162,26 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
         setSolved(true);
         playMoveSound();
         playWinSound();
-        setMessage(
-          puzzle.type === 'block'
-            ? '🎉 Вы заблокировали соперника!'
-            : '🎉 Пазл решён!',
-        );
+        if (isDaily) {
+          setDaily(prev => ({
+            streak: typeof res.dailyStreak === 'number' ? res.dailyStreak : (prev?.streak ?? 0),
+            bestStreak: typeof res.bestDailyStreak === 'number' ? res.bestDailyStreak : (prev?.bestStreak ?? 0),
+            solvedToday: true,
+          }));
+          setMessage(`🎉 Ежедневный пазл решён! Серия: ${res.dailyStreak ?? 0}`);
+        } else {
+          setMessage(
+            puzzle.type === 'block'
+              ? '🎉 Вы заблокировали соперника!'
+              : '🎉 Пазл решён!',
+          );
+        }
         if (typeof res.puzzlesSolved === 'number') {
           setTotalSolved(res.puzzlesSolved);
         }
       },
     );
-  }, [puzzle, board, lastPickedTile, solved, socket, playerId]);
+  }, [puzzle, board, lastPickedTile, solved, socket, playerId, isDaily]);
 
   const handleReset = () => {
     if (!puzzle) return;
@@ -157,7 +209,9 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
       style={{ ...styles.container, outline: 'none' }}
     >
       <header style={styles.header}>
-        <h2 id={titleId} style={styles.title}>🎯 {difficultyLabel[difficulty]}</h2>
+        <h2 id={titleId} style={styles.title}>
+          {isDaily ? '📅 Ежедневный пазл' : `🎯 ${difficultyLabel[mode.difficulty]}`}
+        </h2>
         <button onClick={onClose} style={styles.closeBtn} aria-label="Закрыть пазл">✕</button>
       </header>
 
@@ -173,6 +227,14 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
 
         {!loading && !error && puzzle && board && (
           <>
+            {isDaily && daily && (
+              <div style={styles.dailyStats} role="status" aria-live="polite">
+                <span>🔥 Серия: {daily.streak}</span>
+                <span>🏆 Рекорд: {daily.bestStreak}</span>
+                {daily.solvedToday && <span>✅ Решён сегодня</span>}
+              </div>
+            )}
+
             <div style={styles.boardWrapper}>
               <Board
                 board={board}
@@ -223,7 +285,7 @@ const PuzzleGame: React.FC<PuzzleGameProps> = ({
                   🔄 Сброс
                 </button>
               )}
-              {solved && (
+              {solved && !isDaily && (
                 <button onClick={handleNextPuzzle} style={styles.primaryBtn}>
                   ➡️ Следующий пазл
                 </button>
@@ -295,6 +357,19 @@ const styles: Record<string, React.CSSProperties> = {
     width: '100%',
   },
   loading: { fontSize: '16px', color: 'var(--secondary-text)', fontStyle: 'italic' },
+  dailyStats: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: '10px 18px',
+    padding: '10px 16px',
+    borderRadius: '12px',
+    background: 'rgba(232, 165, 192, 0.08)',
+    border: '1px solid rgba(232, 165, 192, 0.3)',
+    fontSize: '13px',
+    fontWeight: 600,
+    color: 'var(--text)',
+  },
   errorBox: {
     padding: '20px',
     background: 'rgba(231, 76, 60, 0.1)',

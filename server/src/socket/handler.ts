@@ -8,6 +8,12 @@ import {
   storeActivePuzzle,
   peekActivePuzzle,
   consumeActivePuzzle,
+  getLeaderboard,
+  recordDailyPuzzleSolved,
+  getDailyProgress,
+  getUtcDate,
+  rememberPlayerNick,
+  LeaderboardMode,
 } from '../stats';
 import { logger } from '../logger';
 import crypto from 'crypto';
@@ -15,6 +21,7 @@ import { Mutex } from 'async-mutex';
 import { z } from 'zod';
 import { initBoard, checkWin } from '../game/Board';
 import { generatePuzzle } from '../puzzle/generator';
+import { getOrCreateDailyPuzzle } from '../puzzle/daily';
 import { PuzzleDifficulty } from '../puzzle/types';
 import { saveReplayMeta, saveReplayMove, getReplay } from '../replay';
 import { analyzeGame } from '../analysis/analyzer';
@@ -72,17 +79,19 @@ const chatRateLimits = new Map<string, number[]>();
 const analyzeRateLimits = new Map<string, number[]>();
 
 // Дополнительные лимиты на тяжёлые/неигровые запросы к Redis.
-type ActionRate = 'profile' | 'puzzleRequest' | 'puzzleSolved' | 'replayGet';
+type ActionRate = 'profile' | 'puzzleRequest' | 'puzzleSolved' | 'leaderboard' | 'replayGet';
 const ACTION_RATE_RULES: Record<ActionRate, { windowMs: number; max: number }> = {
   profile: { windowMs: 60_000, max: 30 },
   puzzleRequest: { windowMs: 60_000, max: 20 },
   puzzleSolved: { windowMs: 60_000, max: 30 },
+  leaderboard: { windowMs: 60_000, max: 30 },
   replayGet: { windowMs: 60_000, max: 20 },
 };
 const actionRateLimits: Record<ActionRate, Map<string, number[]>> = {
   profile: new Map(),
   puzzleRequest: new Map(),
   puzzleSolved: new Map(),
+  leaderboard: new Map(),
   replayGet: new Map(),
 };
 
@@ -572,6 +581,7 @@ export function setupSocket(
         typeof data.playerId === 'string' && data.playerId
           ? data.playerId
           : socket.id;
+      void rememberPlayerNick(creatorPlayerId, nick);
       logger.info(`create_room from ${socket.id} maxWins=${data.maxWins} playerId=${creatorPlayerId} nick=${nick} skin=${skin} private=${isPrivate}`);
 
       const validWins = [1, 3, 5];
@@ -645,6 +655,9 @@ export function setupSocket(
       const skin = typeof data.skin === 'string' && data.skin
         ? data.skin.slice(0, 32)
         : 'sakura';
+      if (typeof data.playerId === 'string' && data.playerId) {
+        void rememberPlayerNick(data.playerId, nick);
+      }
       logger.info(`join_room from ${socket.id} room=${roomId} playerId=${data.playerId} nick=${nick} skin=${skin}`);
 
       const game = games.get(roomId);
@@ -1348,7 +1361,11 @@ export function setupSocket(
     // --------------------------------------------------------
     socket.on('get_profile', (playerId: string, callback) => {
       if (!hasCallback(callback)) return;
-      const emptyProfile = { games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] };
+      const emptyProfile = {
+        games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0,
+        dailyStreak: 0, bestDailyStreak: 0, dailySolvedToday: false, dailyTotal: 0,
+        history: [],
+      };
       if (!checkActionRate(socket.id, 'profile')) {
         logger.warn(`Rate limit: get_profile from ${socket.id}`);
         return callback(emptyProfile);
@@ -1464,6 +1481,168 @@ export function setupSocket(
       } catch (err) {
         logger.error('puzzle:solved error', err);
         callback({ error: 'Не удалось засчитать' });
+      }
+    });
+
+    // --------------------------------------------------------
+    // DAILY PUZZLE: REQUEST
+    // --------------------------------------------------------
+    socket.on('puzzle:daily:request', async (
+      data: { playerId?: string },
+      callback,
+    ) => {
+      if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
+      if (!checkActionRate(socket.id, 'puzzleRequest')) {
+        logger.warn(`Rate limit: puzzle:daily:request from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
+      try {
+        const playerId = typeof data.playerId === 'string' ? data.playerId : '';
+        if (!playerId || playerId.length > 128) {
+          return callback({ error: 'Нет playerId' });
+        }
+        const date = getUtcDate();
+        const [puzzle, progress] = await Promise.all([
+          getOrCreateDailyPuzzle(date),
+          getDailyProgress(playerId, date),
+        ]);
+        logger.info(`Daily puzzle ${date} requested by ${playerId} via ${socket.id}`);
+        callback({
+          puzzle,
+          date,
+          difficulty: puzzle.difficulty,
+          solvedToday: progress.solvedToday,
+          streak: progress.streak,
+          bestStreak: progress.bestStreak,
+          totalDaily: progress.total,
+        });
+      } catch (err) {
+        logger.error('puzzle:daily:request error', err);
+        callback({ error: 'Не удалось получить ежедневный пазл' });
+      }
+    });
+
+    // --------------------------------------------------------
+    // DAILY PUZZLE: SOLVED
+    // --------------------------------------------------------
+    socket.on('puzzle:daily:solved', async (
+      data: { puzzleId?: string; playerId?: string; row?: number; col?: number },
+      callback,
+    ) => {
+      if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
+      if (!checkActionRate(socket.id, 'puzzleSolved')) {
+        logger.warn(`Rate limit: puzzle:daily:solved from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
+      try {
+        const { puzzleId, playerId, row, col } = data;
+        if (
+          typeof puzzleId !== 'string' ||
+          typeof playerId !== 'string' ||
+          !playerId ||
+          playerId.length > 128 ||
+          typeof row !== 'number' ||
+          typeof col !== 'number' ||
+          !Number.isInteger(row) ||
+          !Number.isInteger(col) ||
+          row < 0 || row > 3 || col < 0 || col > 3
+        ) {
+          return callback({ error: 'Некорректные данные' });
+        }
+
+        const match = /^daily-(\d{4}-\d{2}-\d{2})$/.exec(puzzleId);
+        if (!match) {
+          return callback({ error: 'Некорректный пазл' });
+        }
+        const date = match[1];
+        const today = getUtcDate();
+        if (date !== today) {
+          return callback({ error: 'Этот ежедневный пазл уже недоступен' });
+        }
+
+        const progress = await getDailyProgress(playerId, today);
+        if (progress.solvedToday) {
+          return callback({
+            error: 'Сегодняшний пазл уже решён',
+            alreadySolved: true,
+            dailyStreak: progress.streak,
+            bestDailyStreak: progress.bestStreak,
+          });
+        }
+
+        const puzzle = await getOrCreateDailyPuzzle(date);
+        const cell = puzzle.board[row][col];
+        if (!cell || typeof cell === 'string') {
+          return callback({ error: 'Недопустимый ход' });
+        }
+        if (!isValidForColor(puzzle.board, row, col, puzzle.lastPickedTile)) {
+          return callback({ error: 'Недопустимый ход' });
+        }
+
+        const sim = puzzle.board.map((r) => [...r]);
+        sim[row][col] = 'red';
+        const solved = puzzle.type === 'win'
+          ? checkWin(sim, 'red')
+          : !canWinNextMove(sim, 'black', cell);
+        if (!solved) {
+          return callback({ error: 'Ход не решает пазл' });
+        }
+
+        const result = await recordDailyPuzzleSolved(playerId, date);
+        if (!result.recorded) {
+          return callback({
+            error: 'Сегодняшний пазл уже решён',
+            alreadySolved: true,
+            puzzlesSolved: result.totalSolved,
+            dailyStreak: result.streak,
+            bestDailyStreak: result.bestStreak,
+          });
+        }
+
+        logger.info(
+          `Daily puzzle ${date} solved by ${playerId} at (${row},${col}), streak=${result.streak}, total=${result.totalSolved}`,
+        );
+        callback({
+          success: true,
+          puzzlesSolved: result.totalSolved,
+          dailyStreak: result.streak,
+          bestDailyStreak: result.bestStreak,
+        });
+      } catch (err) {
+        logger.error('puzzle:daily:solved error', err);
+        callback({ error: 'Не удалось засчитать' });
+      }
+    });
+
+    // --------------------------------------------------------
+    // LEADERBOARD
+    // --------------------------------------------------------
+    socket.on('leaderboard:get', async (
+      data: { mode?: string; playerId?: string; limit?: number },
+      callback,
+    ) => {
+      if (!hasCallback(callback)) return;
+      if (!data || typeof data !== 'object') {
+        return callback({ error: 'Некорректные данные' });
+      }
+      if (!checkActionRate(socket.id, 'leaderboard')) {
+        logger.warn(`Rate limit: leaderboard:get from ${socket.id}`);
+        return callback({ error: 'Слишком много запросов. Подождите минуту.' });
+      }
+      const mode: LeaderboardMode = data.mode === 'puzzles' ? 'puzzles' : 'rating';
+      const limit = typeof data.limit === 'number' && Number.isFinite(data.limit)
+        ? data.limit
+        : 10;
+      const playerId = typeof data.playerId === 'string' && data.playerId.length <= 128
+        ? data.playerId
+        : undefined;
+      try {
+        const result = await getLeaderboard(mode, limit, playerId);
+        logger.info(`leaderboard:get mode=${mode} entries=${result.entries.length}`);
+        callback({ mode, ...result });
+      } catch (err) {
+        logger.error('leaderboard:get error', err);
+        callback({ error: 'Не удалось загрузить таблицу лидеров' });
       }
     });
 
