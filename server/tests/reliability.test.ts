@@ -106,11 +106,22 @@ describe('Надёжность мультиплеера', () => {
     const { host, guest, roomId } = await createPlayingRoom('auto-forfeit');
 
     const overPromise = waitEvent(guest, 'game_over', 3000);
+    const waitingPromise = waitEventWhere<any>(
+      guest,
+      'game_state',
+      (s) => s.status === 'waiting',
+      3000,
+    );
     host.disconnect();
     const over = await overPromise;
 
     expect(over.winner).toBe('black');
     expect(over.yourResult).toBe('win');
+
+    // После авто-поражения соперника оставшийся игрок ждёт нового противника.
+    const waiting = await waitingPromise;
+    expect(waiting.status).toBe('waiting');
+    expect(waiting.myColor).toBe('black');
 
     guest.emit('leave_room', roomId);
     await wait(30);

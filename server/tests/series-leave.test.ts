@@ -7,6 +7,7 @@ import { getPlayerStats } from '../src/stats';
 
 const RUN_ID = `leave-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const LEAVE_GRACE_MS = 120;
+const DISCONNECT_GRACE_MS = 120;
 
 let httpServer: HttpServer;
 let io: Server;
@@ -71,6 +72,7 @@ beforeAll((done) => {
   io = new Server(httpServer);
   setupSocket(io, new Map(), {
     leaveGraceMs: LEAVE_GRACE_MS,
+    disconnectGraceMs: DISCONNECT_GRACE_MS,
     turnDurationMs: 10_000,
   });
   httpServer.listen(0, () => {
@@ -90,6 +92,13 @@ afterAll(async () => {
   await cleanupPlayer(`${RUN_ID}-guest2`);
   await cleanupPlayer(`${RUN_ID}-host-reconnect`);
   await cleanupPlayer(`${RUN_ID}-guest-reconnect`);
+  await cleanupPlayer(`${RUN_ID}-dc-host`);
+  await cleanupPlayer(`${RUN_ID}-dc-guest`);
+  await cleanupPlayer(`${RUN_ID}-dc-newcomer`);
+  await cleanupPlayer(`${RUN_ID}-round-host`);
+  await cleanupPlayer(`${RUN_ID}-round-guest`);
+  await cleanupPlayer(`${RUN_ID}-list-host`);
+  await cleanupPlayer(`${RUN_ID}-list-guest`);
 });
 
 describe('Выход игрока из серии до 5 побед', () => {
@@ -283,5 +292,194 @@ describe('Выход игрока из серии до 5 побед', () => {
     await wait(40);
     host.disconnect();
     guest.disconnect();
+  });
+
+  test('дисконнект в активной партии серии сохраняет счёт и даёт выбор после grace', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const hostId = `${RUN_ID}-dc-host`;
+    const guestId = `${RUN_ID}-dc-guest`;
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: hostId,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: guestId,
+      nick: 'Guest',
+    });
+
+    // Гость сдаёт первую партию — хост ведёт 1:0.
+    let overPromise = waitEventWhere(host, 'game_over', () => true);
+    await emitAck(guest, 'forfeit', roomId);
+    await overPromise;
+
+    // Вторая партия: цвета сменились, гость (красные) отключается.
+    const startedPromise = waitEventWhere(host, 'game_state', (s: any) => s.status === 'playing');
+    await emitAck(host, 'restart_round', roomId);
+    await emitAck(guest, 'restart_round', roomId);
+    await startedPromise;
+
+    const autoForfeitPromise = waitEventWhere(host, 'game_over', () => true);
+    const choicePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'choice');
+    guest.disconnect();
+
+    const autoForfeit = await autoForfeitPromise;
+    expect(autoForfeit.yourResult).toBe('win');
+    expect(autoForfeit.seriesWinner).toBeNull();
+
+    const choice = await choicePromise;
+    expect(choice.status).toBe('finished');
+    expect(choice.opponentLeft).toBe(true);
+    expect(choice.leaveStatus).toBe('choice');
+    expect(choice.myScore).toBe(2);
+    expect(choice.opponentScore).toBe(0);
+
+    // Присуждение победы завершает серию, сохраняет результат и готовит комнату.
+    const claimOverPromise = waitEventWhere(host, 'game_over', () => true);
+    const waitingStatePromise = waitEventWhere(host, 'game_state', (s: any) => s.status === 'waiting');
+    const claim = await emitAck(host, 'claim_victory', roomId);
+    expect(claim.success).toBe(true);
+    expect(claim.seriesWinner).toBe('guest');
+
+    const [claimOver, waitingState] = await Promise.all([claimOverPromise, waitingStatePromise]);
+    expect(claimOver.seriesWinner).toBe('guest');
+    expect(claimOver.yourResult).toBe('win');
+    expect(waitingState.status).toBe('waiting');
+    expect(waitingState.maxWins).toBe(3);
+    expect(waitingState.myScore).toBe(0);
+    expect(waitingState.opponentScore).toBe(0);
+
+    await waitFor(async () => {
+      const stats = await getPlayerStats(hostId);
+      return stats.games >= 1 && stats.history.some((g) => g.maxWins === 3);
+    });
+    const stats = await getPlayerStats(hostId);
+    expect(stats.wins).toBe(1);
+
+    const newcomer = await connectClient();
+    const joined = await emitAck(newcomer, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-dc-newcomer`,
+      nick: 'Newcomer',
+    });
+    expect(joined.error).toBeUndefined();
+    expect(joined.state.status).toBe('playing');
+    expect(joined.state.maxWins).toBe(3);
+
+    host.emit('leave_room', roomId);
+    newcomer.emit('leave_room', roomId);
+    await wait(40);
+    host.disconnect();
+    newcomer.disconnect();
+  });
+
+  test('дисконнект после завершённой партии серии даёт выбор ждать или присудить победу', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const hostId = `${RUN_ID}-round-host`;
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: hostId,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-round-guest`,
+      nick: 'Guest',
+    });
+
+    // Первая партия завершена: 1:0, серия продолжается.
+    const overPromise = waitEventWhere(host, 'game_over', () => true);
+    await emitAck(guest, 'forfeit', roomId);
+    await overPromise;
+
+    const choicePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'choice');
+    guest.disconnect();
+
+    const choice = await choicePromise;
+    expect(choice.status).toBe('finished');
+    expect(choice.roundFinished).toBe(true);
+    expect(choice.opponentLeft).toBe(true);
+    expect(choice.myScore).toBe(1);
+    expect(choice.opponentScore).toBe(0);
+    // Пока соперник отсутствует, кнопки рестарта недоступны, но есть выбор.
+    expect(choice.leaveStatus).toBe('choice');
+
+    const waitingChoicePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'waiting');
+    const waitChoice = await emitAck(host, 'wait_for_opponent', roomId);
+    expect(waitChoice.success).toBe(true);
+    const waitingChoice = await waitingChoicePromise;
+    expect(waitingChoice.leaveStatus).toBe('waiting');
+    expect(waitingChoice.myScore).toBe(1);
+
+    const claimOverPromise = waitEventWhere(host, 'game_over', () => true);
+    const newRoomPromise = waitEventWhere(host, 'game_state', (s: any) => s.status === 'waiting');
+    const claim = await emitAck(host, 'claim_victory', roomId);
+    expect(claim.success).toBe(true);
+    expect(claim.seriesWinner).toBe('host');
+
+    const [claimOver, newRoom] = await Promise.all([claimOverPromise, newRoomPromise]);
+    expect(claimOver.seriesWinner).toBe('host');
+    expect(claimOver.yourResult).toBe('win');
+    expect(newRoom.status).toBe('waiting');
+    expect(newRoom.maxWins).toBe(3);
+    expect(newRoom.myScore).toBe(0);
+
+    await waitFor(async () => {
+      const stats = await getPlayerStats(hostId);
+      return stats.games >= 1 && stats.wins === 1;
+    });
+
+    host.emit('leave_room', roomId);
+    await wait(40);
+    host.disconnect();
+  });
+
+  test('list_rooms скрывает активную комнату, из которой один игрок отключился', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const probe = await connectClient();
+
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: `${RUN_ID}-list-host`,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+
+    const openRooms = await emitAck(probe, 'list_rooms');
+    const listed = openRooms.find((r: any) => r.roomId === roomId);
+    expect(listed).toBeDefined();
+    expect(listed.canJoin).toBe(true);
+    expect(listed.players).toBe('1/2');
+
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-list-guest`,
+      nick: 'Guest',
+    });
+
+    const activeRooms = await emitAck(probe, 'list_rooms');
+    const active = activeRooms.find((r: any) => r.roomId === roomId);
+    expect(active).toBeDefined();
+    expect(active.canSpectate).toBe(true);
+    expect(active.isActive).toBe(true);
+
+    host.disconnect();
+    await wait(30);
+
+    // Комната с одним онлайн-игроком в активной партии не должна
+    // отображаться как «Полная» без возможности войти или наблюдать.
+    const afterDisconnect = await emitAck(probe, 'list_rooms');
+    expect(afterDisconnect.find((r: any) => r.roomId === roomId)).toBeUndefined();
+
+    guest.emit('leave_room', roomId);
+    await wait(40);
+    guest.disconnect();
+    probe.disconnect();
   });
 });

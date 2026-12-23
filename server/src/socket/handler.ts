@@ -366,6 +366,103 @@ function scheduleLeaveExpiry(io: Server, roomId: string, game: Game, delayMs: nu
 }
 
 /**
+ * После истечения grace-периода отключившегося соперника в незавершённой серии
+ * резервирует его слот и предлагает оставшемуся игроку выбор: ждать возвращения
+ * или присудить победу и дождаться нового противника.
+ */
+function offerLeaveChoice(
+  io: Server,
+  roomId: string,
+  game: Game,
+  leavingColor: 'red' | 'black',
+  remainingSocketId: string,
+): void {
+  if (leavingColor === 'red') {
+    game.players.red = undefined;
+    game.hostSocketId = null;
+  } else {
+    game.players.black = undefined;
+    game.guestSocketId = null;
+  }
+
+  clearLeaveTimer(roomId);
+  game.reservePlayer(leavingColor, 0);
+  game.leaveStatus = 'choice';
+  saveGame(roomId, game);
+  sendPersonalGameState(io, game);
+  sendSpectatorGameState(io, game);
+
+  const remainingSocket = io.sockets.sockets.get(remainingSocketId);
+  remainingSocket?.emit('opponent_typing', false);
+  logger.info(`Room ${roomId}: opponent disconnected, waiting for player's decision`);
+}
+
+/**
+ * Обрабатывает истечение grace-периода после дисконнекта игрока.
+ * В серии до 3/5 побед отключившийся получает авто-поражение текущей партии,
+ * а оставшийся игрок — выбор (ждать или присудить победу), как и при выходе.
+ */
+function handleDisconnectGraceExpired(
+  io: Server,
+  roomId: string,
+  game: Game,
+  disconnectedSocketId: string,
+): void {
+  const disconnectedColor: 'red' | 'black' =
+    game.players.red === disconnectedSocketId ? 'red' : 'black';
+  const remainingColor = disconnectedColor === 'red' ? 'black' : 'red';
+  const remainingSocketId =
+    remainingColor === 'red' ? game.players.red : game.players.black;
+  const remainingOnline = isSocketOnline(io, remainingSocketId);
+
+  if (game.status === 'playing') {
+    // Соперник уже вышел и его слот в резерве, а второй игрок тоже пропал —
+    // возвращаться/присуждать победу некому, закрываем комнату.
+    if (game.reservedSlot) {
+      notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+      finalizeRoom(roomId, game);
+      return;
+    }
+    game.winner = remainingColor;
+    game.handleGameOver();
+    logger.info(`Room ${roomId}: auto-forfeit, winner: ${remainingColor}`);
+    handleGameFinished(io, roomId, game);
+  }
+
+  if (games.get(roomId) !== game) return;
+
+  if (!remainingOnline) {
+    if (game.status === 'waiting' || game.status === 'finished') {
+      notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+      finalizeRoom(roomId, game);
+    }
+    return;
+  }
+
+  if (game.status !== 'finished') return;
+
+  // Серия уже выиграна (в том числе авто-поражением) или одиночная игра
+  // завершена — сразу готовим комнату к приходу нового соперника.
+  if (game.maxWins === 1 || game.seriesWinner) {
+    const newGame = resetRoomForRemaining(
+      io,
+      roomId,
+      game,
+      remainingSocketId!,
+      'Соперник не вернулся — ожидание нового противника',
+    );
+    if (!newGame) {
+      notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+      finalizeRoom(roomId, game);
+    }
+    return;
+  }
+
+  // Незавершённая серия: даём оставшемуся выбор, как при явном выходе.
+  offerLeaveChoice(io, roomId, game, disconnectedColor, remainingSocketId!);
+}
+
+/**
  * Пересоздаёт комнату в статусе ожидания нового соперника, сохраняя слот,
  * цвет, токен и настройки оставшегося игрока.
  */
@@ -531,30 +628,7 @@ function scheduleDisconnectTimer(
       // Игрок уже успел переподключиться на этот же сокет — таймер устарел.
       if (isSocketOnline(io, socketId)) return;
 
-      if (currentGame.status === 'playing') {
-        // Соперник уже вышел и его слот в резерве, а второй игрок тоже пропал —
-        // возвращаться/присуждать победу некому, закрываем комнату.
-        if (currentGame.reservedSlot) {
-          notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
-          finalizeRoom(roomId, currentGame);
-          return;
-        }
-        const winner = currentGame.players.red === socketId ? 'black' : 'red';
-        currentGame.winner = winner;
-        currentGame.handleGameOver();
-        logger.info(`Room ${roomId}: auto-forfeit, winner: ${winner}`);
-        handleGameFinished(io, roomId, currentGame);
-      }
-
-      // Подчищаем комнаты, в которых после завершения/ожидания
-      // не осталось ни одного подключённого игрока.
-      if (games.get(roomId) !== currentGame) return;
-      const anyConnected = [currentGame.players.red, currentGame.players.black]
-        .some(id => isSocketOnline(io, id));
-      if (!anyConnected && (currentGame.status === 'waiting' || currentGame.status === 'finished')) {
-        notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
-        finalizeRoom(roomId, currentGame);
-      }
+      handleDisconnectGraceExpired(io, roomId, currentGame, socketId);
     }).catch(err => logger.error(`Auto-forfeit failed for ${roomId}:`, err));
   }, Math.max(0, graceMs));
 
@@ -1657,18 +1731,25 @@ export function setupSocket(
         const blackOnline = isSocketOnline(io, game.players.black);
         const onlineCount = (redOnline ? 1 : 0) + (blackOnline ? 1 : 0);
 
-        // Завершённые комнаты и комнаты с вышедшим игроком не показываем
-        // в списке открытых: войти в них нельзя.
-        if (!game.isPrivate && game.status !== 'finished' && !game.reservedSlot && onlineCount > 0) {
+        // В список попадают только комнаты, в которые можно войти
+        // (ожидание свободного слота) или за которыми можно наблюдать
+        // (активная партия, где оба игрока в сети). Комнаты с отключившимся
+        // или вышедшим игроком не показываем как «Полная» без действий.
+        const canJoin =
+          game.status === 'waiting' && onlineCount > 0 && onlineCount < 2;
+        const canSpectate =
+          !game.isPrivate && game.status === 'playing' && redOnline && blackOnline;
+
+        if (!game.isPrivate && !game.reservedSlot && (canJoin || canSpectate)) {
           rooms.push({
             roomId,
             players: `${onlineCount}/2`,
             status: game.status,
             nickRed: redOnline ? game.nickRed : 'ожидание',
             nickBlack: blackOnline ? game.nickBlack : 'ожидание',
-            isActive: game.status === 'playing' && redOnline && blackOnline,
-            canJoin: game.status === 'waiting' && onlineCount < 2,
-            canSpectate: !game.isPrivate && game.status === 'playing' && redOnline && blackOnline,
+            isActive: canSpectate,
+            canJoin,
+            canSpectate,
           });
         }
       }
