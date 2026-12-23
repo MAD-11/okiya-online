@@ -218,8 +218,10 @@ const Game: React.FC = () => {
   // 2) Ровно один reconnect_room на каждое новое соединение (по socket.id).
   // Это закрывает и «F5», и «временная потеря сети», без двойного emit.
   const lastSocketIdRef = useRef<string | null>(null);
+  const suppressReconnectRef = useRef(false);
   useEffect(() => {
     if (!socket || !connected) return;
+    if (suppressReconnectRef.current) return;
     const newSocketId = getNewSocketIdForReconnect(
       connected,
       socket.id,
@@ -252,6 +254,7 @@ const Game: React.FC = () => {
   const createRoom = (maxWins: number) => {
     initAudio();
     const n = ensureNick();
+    suppressReconnectRef.current = false;
     socket?.emit('create_room', { maxWins, playerId, nick: n, skin: localSkin, isPrivate }, (res: any) => {
       if (res.roomId) {
         saveRoomSession(localStorage, res.roomId, res.playerToken);
@@ -274,6 +277,7 @@ const Game: React.FC = () => {
       setMessage('Нет соединения с сервером');
       return;
     }
+    suppressReconnectRef.current = false;
     socket.emit('join_room', { roomId: id, playerId, nick: n, skin: localSkin }, (res: any) => {
       if (res.error) {
         setMessage(res.error);
@@ -295,6 +299,7 @@ const Game: React.FC = () => {
       return;
     }
     initAudio();
+    suppressReconnectRef.current = false;
     socket.emit('spectate_room', { roomId: roomIdToSpectate, playerId }, (res: any) => {
       if (res?.error) {
         setMessage(res.error);
@@ -376,7 +381,7 @@ const Game: React.FC = () => {
 
     const onGameState = (state: GameState) => {
       const prev = gameStateRef.current;
-      if (state.status === 'playing' && prev?.status === 'finished') {
+      if (state.status !== 'finished' && prev?.status === 'finished') {
         setPersonalGameOver(null);
         setWaitingRestart(false);
         setMessage('');
@@ -426,12 +431,27 @@ const Game: React.FC = () => {
       setOpponentTyping(false);
     };
 
+    const onSessionReplaced = () => {
+      // Новое соединение с тем же токеном перехватило игрока. Не трогаем
+      // localStorage (там токен новой вкладки) и не пытаемся реконнектиться
+      // автоматически из устаревшей вкладки.
+      suppressReconnectRef.current = true;
+      setMessage('Игра открыта в другом окне');
+      setGameState(null);
+      setRoomId(null);
+      setPersonalGameOver(null);
+      setWaitingRestart(false);
+      setReconnecting(false);
+      setOpponentTyping(false);
+    };
+
     socket.on('game_state', onGameState);
     socket.on('game_over', onGameOver);
     socket.on('opponent_joined', onOpponentJoined);
     socket.on('chat_cleared', onChatCleared);
     socket.on('opponent_typing', onOpponentTyping);
     socket.on('room_closed', onRoomClosed);
+    socket.on('session_replaced', onSessionReplaced);
 
     return () => {
       socket.off('game_state', onGameState);
@@ -440,6 +460,7 @@ const Game: React.FC = () => {
       socket.off('chat_cleared', onChatCleared);
       socket.off('opponent_typing', onOpponentTyping);
       socket.off('room_closed', onRoomClosed);
+      socket.off('session_replaced', onSessionReplaced);
       if (vsTimer) clearTimeout(vsTimer);
       if (shakeTimer) clearTimeout(shakeTimer);
     };

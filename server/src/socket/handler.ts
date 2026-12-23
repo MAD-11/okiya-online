@@ -26,6 +26,14 @@ import { isValidForColor, canWinNextMove } from '../game/evaluate';
 // ============================================================
 const MAX_ROOMS_PER_USER = 3;
 const MAX_SPECTATORS_PER_ROOM = 10;
+const DEFAULT_DISCONNECT_GRACE_MS = 60_000;
+const DEFAULT_TURN_DURATION_MS = 30_000;
+const ROOM_CODE_RE = /^[A-Z0-9]{4}$/;
+
+export interface SocketSetupOptions {
+  disconnectGraceMs?: number;
+  turnDurationMs?: number;
+}
 
 // Rate limits
 const MOVE_LIMIT_MS = 1000;
@@ -156,6 +164,7 @@ function cleanupRateLimits(socketId: string): void {
 interface RoomSocketData {
   isSpectator?: boolean;
   spectatingRoom?: string | null;
+  disconnected?: boolean;
 }
 
 function socketData(socket: Socket): RoomSocketData {
@@ -168,6 +177,40 @@ function sanitize(str: unknown): string {
 
 function hasCallback(callback: unknown): callback is (...args: any[]) => void {
   return typeof callback === 'function';
+}
+
+function normalizeRoomId(roomId: unknown): string | null {
+  if (typeof roomId !== 'string') return null;
+  const normalized = roomId.trim().toUpperCase();
+  return ROOM_CODE_RE.test(normalized) ? normalized : null;
+}
+
+function isSocketOnline(io: Server, socketId: string | null | undefined): boolean {
+  if (!socketId) return false;
+  const socket = io.sockets.sockets.get(socketId);
+  return (
+    !!socket &&
+    socket.connected !== false &&
+    socketData(socket).disconnected !== true
+  );
+}
+
+function areBothPlayersOnline(io: Server, game: Game): boolean {
+  return isSocketOnline(io, game.players.red) && isSocketOnline(io, game.players.black);
+}
+
+/**
+ * Часы хода идут только когда оба игрока в сети. При отключении/подключении
+ * игрока состояние таймера синхронизируется, чтобы ход не сгорел за время
+ * grace-периода и не потерял оставшееся время.
+ */
+function syncRoomTimer(io: Server, game: Game): void {
+  if (game.status !== 'playing') return;
+  if (areBothPlayersOnline(io, game)) {
+    game.resumeTimer();
+  } else {
+    game.pauseTimer();
+  }
 }
 
 function getRoomMutex(roomId: string): Mutex {
@@ -191,7 +234,15 @@ function attachRoomTimer(io: Server, roomId: string, game: Game): void {
   game.setOnTimerExpired(() => {
     if (games.get(roomId) !== game) return;
     withRoomLock(roomId, () => {
-      if (games.get(roomId) !== game) return;
+      if (games.get(roomId) !== game || game.status !== 'playing') return;
+      if (game.isTimerPaused() || !areBothPlayersOnline(io, game)) {
+        game.pauseTimer();
+        return;
+      }
+      // Старый timeout мог сработать уже после перезапуска таймера новым
+      // ходом/после реконнекта — не завершаем актуальный ход по устаревшему.
+      const deadline = game.turnStartedAt + game.turnDuration;
+      if (Date.now() + 25 < deadline) return;
       onTurnExpired(io, roomId, game);
     }).catch(err => logger.error(`Timer handler failed for ${roomId}:`, err));
   });
@@ -252,12 +303,12 @@ function isPlayer(game: Game, socketId: string): boolean {
 
 function finalizeRoom(roomId: string, game: Game): void {
   game.stopTimer();
-  decrementUserRoomCount(game.creatorPlayerId);
 
   // Если комнату уже заменила новая игра (рестарт после выхода игрока),
-  // не трогаем ресурсы актуальной комнаты.
+  // не трогаем ресурсы актуальной комнаты и не списываем лимит дважды.
   if (games.get(roomId) !== game) return;
 
+  decrementUserRoomCount(game.creatorPlayerId);
   cleanupRoomTimers(roomId);
   chatMessages.delete(roomId);
   games.delete(roomId);
@@ -311,6 +362,56 @@ function onTurnExpired(io: Server, roomId: string, game: Game): void {
   }
 }
 
+function scheduleDisconnectTimer(
+  io: Server,
+  roomId: string,
+  socketId: string,
+  graceMs: number,
+  scheduledGame?: Game,
+): void {
+  const timerKey = `${roomId}_${socketId}`;
+  const existing = disconnectTimers.get(timerKey);
+  if (existing) {
+    clearTimeout(existing);
+    disconnectTimers.delete(timerKey);
+  }
+
+  const timer = setTimeout(() => {
+    disconnectTimers.delete(timerKey);
+    withRoomLock(roomId, () => {
+      const currentGame = games.get(roomId);
+      if (!currentGame) return;
+      if (scheduledGame && currentGame !== scheduledGame) return;
+
+      const isStillPlayer =
+        currentGame.players.red === socketId || currentGame.players.black === socketId;
+      if (!isStillPlayer) return;
+      // Игрок уже успел переподключиться на этот же сокет — таймер устарел.
+      if (isSocketOnline(io, socketId)) return;
+
+      if (currentGame.status === 'playing') {
+        const winner = currentGame.players.red === socketId ? 'black' : 'red';
+        currentGame.winner = winner;
+        currentGame.handleGameOver();
+        logger.info(`Room ${roomId}: auto-forfeit, winner: ${winner}`);
+        handleGameFinished(io, roomId, currentGame);
+      }
+
+      // Подчищаем комнаты, в которых после завершения/ожидания
+      // не осталось ни одного подключённого игрока.
+      if (games.get(roomId) !== currentGame) return;
+      const anyConnected = [currentGame.players.red, currentGame.players.black]
+        .some(id => isSocketOnline(io, id));
+      if (!anyConnected && (currentGame.status === 'waiting' || currentGame.status === 'finished')) {
+        notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
+        finalizeRoom(roomId, currentGame);
+      }
+    }).catch(err => logger.error(`Auto-forfeit failed for ${roomId}:`, err));
+  }, Math.max(0, graceMs));
+
+  disconnectTimers.set(timerKey, timer);
+}
+
 function countSpectators(io: Server, roomId: string): number {
   const room = io.sockets.adapter.rooms.get(roomId);
   if (!room) return 0;
@@ -333,7 +434,7 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
     const isRed = game.players.red === playerSocketId;
     const opponentId = isRed ? game.players.black : game.players.red;
     if (opponentId) {
-      opponentConnected = io.sockets.sockets.has(opponentId);
+      opponentConnected = isSocketOnline(io, opponentId);
     }
   }
 
@@ -356,6 +457,8 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
     isHost: playerSocketId === game.hostSocketId,
     turnStartedAt: game.turnStartedAt,
     turnDuration: game.turnDuration,
+    turnPaused: game.isTimerPaused(),
+    turnRemainingMs: game.getTimerRemainingMs(),
     // Серверное время нужно клиенту, чтобы таймер не зависел от
     // рассинхронизации часов на устройстве игрока.
     serverNow: Date.now(),
@@ -421,13 +524,28 @@ function notifySpectatorsRoomClosed(io: Server, roomId: string, reason: string):
 // ============================================================
 // SOCKET SETUP
 // ============================================================
-export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
+export function setupSocket(
+  io: Server,
+  loadedGames: Map<string, Game>,
+  options: SocketSetupOptions = {},
+): void {
+  const disconnectGraceMs =
+    options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+  const turnDurationMs =
+    options.turnDurationMs ?? DEFAULT_TURN_DURATION_MS;
   games = loadedGames;
 
   for (const [roomId, game] of games.entries()) {
     attachRoomTimer(io, roomId, game);
     if (game.status === 'playing') {
-      game.resumeTimer();
+      // После рестарта сервера сокеты ещё не подключены — держим часы
+      // на паузе и даём игрокам grace-период на восстановление сессии.
+      game.pauseTimer();
+    }
+    for (const socketId of [game.players.red, game.players.black]) {
+      if (socketId && !isSocketOnline(io, socketId)) {
+        scheduleDisconnectTimer(io, roomId, socketId, disconnectGraceMs, game);
+      }
     }
   }
 
@@ -437,6 +555,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // Инициализируем spectator-флаги
     socketData(socket).isSpectator = false;
     socketData(socket).spectatingRoom = null;
+    socketData(socket).disconnected = false;
 
     // --------------------------------------------------------
     // CREATE ROOM
@@ -447,7 +566,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     ) => {
       if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
       const nick = sanitize(data.nick || 'Игрок').slice(0, 12);
-      const skin = typeof data.skin === 'string' && data.skin ? data.skin : 'sakura';
+      const skin = typeof data.skin === 'string' && data.skin ? data.skin.slice(0, 32) : 'sakura';
       const isPrivate = data.isPrivate === true;
       const creatorPlayerId =
         typeof data.playerId === 'string' && data.playerId
@@ -466,7 +585,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       }
 
       const roomId = generateRoomCode();
-      const game = new Game(maxWins);
+      const game = new Game(maxWins, turnDurationMs);
       game.roomId = roomId;
       game.isPrivate = isPrivate;
       game.addPlayer(socket.id);
@@ -483,6 +602,14 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       game.guestToken = null;
 
       attachRoomTimer(io, roomId, game);
+
+      // Если этот сокет был зрителем другой комнаты — освобождаем его.
+      const previousSpectatingRoom = socketData(socket).spectatingRoom;
+      if (previousSpectatingRoom) {
+        socket.leave(previousSpectatingRoom);
+      }
+      socketData(socket).isSpectator = false;
+      socketData(socket).spectatingRoom = null;
 
       games.set(roomId, game);
       socket.join(roomId);
@@ -505,19 +632,38 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       callback
     ) => {
       if (!data || typeof data !== 'object' || typeof callback !== 'function') return;
-      const validation = JoinRoomSchema.safeParse(data);
-      if (!validation.success) {
+      const normalizedRoomId = normalizeRoomId(data.roomId);
+      const validation = JoinRoomSchema.safeParse({
+        ...data,
+        roomId: normalizedRoomId ?? data.roomId,
+      });
+      if (!validation.success || !normalizedRoomId) {
         return callback({ error: 'Некорректные данные' });
       }
-      const roomId = data.roomId.toUpperCase();
+      const roomId = normalizedRoomId;
       const nick = sanitize(data.nick || 'Игрок').slice(0, 12);
-      const skin = data.skin || 'sakura';
+      const skin = typeof data.skin === 'string' && data.skin
+        ? data.skin.slice(0, 32)
+        : 'sakura';
       logger.info(`join_room from ${socket.id} room=${roomId} playerId=${data.playerId} nick=${nick} skin=${skin}`);
 
       const game = games.get(roomId);
       if (!game) {
         logger.warn(`Room ${roomId} not found`);
         return callback({ error: 'Комната не найдена' });
+      }
+
+      if (isPlayer(game, socket.id)) {
+        return callback({ error: 'Вы уже в этой комнате' });
+      }
+
+      // Вторая вкладка/устройство с тем же профилем не должно занимать второй слот.
+      if (
+        data.playerId &&
+        ((game.hostPlayerId && game.hostPlayerId === data.playerId) ||
+          (game.guestPlayerId && game.guestPlayerId === data.playerId))
+      ) {
+        return callback({ error: 'Нельзя войти в комнату со своим же профилем' });
       }
 
       // В активную или завершённую игру нельзя войти как новый игрок:
@@ -527,9 +673,6 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         logger.warn(`Room ${roomId} is not waiting for players (status=${game.status})`);
         return callback({ error: 'Игра уже началась' });
       }
-
-      if (game.players.red && !io.sockets.sockets.has(game.players.red)) game.players.red = undefined;
-      if (game.players.black && !io.sockets.sockets.has(game.players.black)) game.players.black = undefined;
 
       const canJoinAsRed = !game.players.red;
       const canJoinAsBlack = !game.players.black;
@@ -563,7 +706,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
           game.turnStartedAt = Date.now();
         }
         attachRoomTimer(io, roomId, game);
-        game.resumeTimer();
+        syncRoomTimer(io, game);
       }
 
       // Если пользователь был зрителем другой комнаты — выходим оттуда
@@ -594,9 +737,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // RECONNECT ROOM
     // --------------------------------------------------------
-    socket.on('reconnect_room', (roomId: string, playerToken: string, callback) => {
+    socket.on('reconnect_room', (roomIdRaw: string, playerToken: string, callback) => {
       if (!hasCallback(callback)) return;
-      if (typeof roomId !== 'string' || typeof playerToken !== 'string') {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId || typeof playerToken !== 'string' || !playerToken || playerToken.length > 128) {
         return callback({ error: 'Некорректные данные' });
       }
       logger.info(`reconnect_room from ${socket.id} to ${roomId}`);
@@ -610,6 +754,28 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         if (!role) return callback({ error: 'Неверный токен' });
 
         const previousSocketId = role === 'host' ? game.players.red : game.players.black;
+        const data = socketData(socket);
+        if (data.spectatingRoom && data.spectatingRoom !== roomId) {
+          socket.leave(data.spectatingRoom);
+        }
+        // Сброс spectator-флагов (на случай если этот socket был зрителем)
+        data.isSpectator = false;
+        data.spectatingRoom = null;
+
+        if (previousSocketId && previousSocketId !== socket.id) {
+          // Голоса за следующую партию/серию привязаны к текущему socket.id:
+          // переносим голос на новый сокет, иначе повторное голосование
+          // после реконнекта засчиталось бы как голос второго игрока.
+          if (game.restartVotes.delete(previousSocketId)) game.restartVotes.add(socket.id);
+          if (game.resetVotes.delete(previousSocketId)) game.resetVotes.add(socket.id);
+
+          // Старая вкладка/соединение больше не управляет игроком.
+          const previousSocket = io.sockets.sockets.get(previousSocketId);
+          if (previousSocket && previousSocket.connected) {
+            previousSocket.leave(roomId);
+            previousSocket.emit('session_replaced', { roomId });
+          }
+        }
 
         if (role === 'host') {
           game.players.red = socket.id;
@@ -618,10 +784,6 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
           game.players.black = socket.id;
           game.guestSocketId = socket.id;
         }
-
-        // Сброс spectator-флагов (на случай если этот socket был зрителем)
-        socketData(socket).isSpectator = false;
-        socketData(socket).spectatingRoom = null;
 
         socket.join(roomId);
         logger.info(`Player ${socket.id} reconnected to room ${roomId} as ${role}`);
@@ -632,13 +794,17 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         clearDisconnectTimer(roomId, socket.id);
 
         attachRoomTimer(io, roomId, game);
-        if (game.status === 'playing') {
-          game.resumeTimer();
-        }
+        syncRoomTimer(io, game);
         // Отправляем состояние обоим игрокам: соперник должен сразу увидеть,
         // что игрок вернулся в сеть (opponentConnected), а не ждать хода.
         sendPersonalGameState(io, game);
         sendSpectatorGameState(io, game);
+        if (game.status === 'finished') {
+          // После F5/реконнекта на завершённой партии клиент должен снова
+          // получить итог, иначе пропадают сообщение и кнопки реванша/серии.
+          const color = game.players.red === socket.id ? 'red' : 'black';
+          socket.emit('game_over', buildGameOverData(game, color));
+        }
         saveGame(roomId, game);
         callback({ success: true });
       }).catch(err => {
@@ -656,10 +822,13 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     ) => {
       if (!hasCallback(callback)) return;
       try {
-        if (!data || !data.roomId || typeof data.roomId !== 'string') {
+        if (!data || typeof data !== 'object') {
           return callback({ error: 'Некорректный roomId' });
         }
-        const roomId = data.roomId.toUpperCase();
+        const roomId = normalizeRoomId(data.roomId);
+        if (!roomId) {
+          return callback({ error: 'Некорректный roomId' });
+        }
         const game = games.get(roomId);
 
         if (!game) return callback({ error: 'Комната не найдена' });
@@ -680,6 +849,11 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         }
         if (game.status !== 'playing') {
           return callback({ error: 'Игра не активна' });
+        }
+
+        // Повторный запрос от уже подключённого зрителя не занимает второй слот.
+        if (socketData(socket).isSpectator && socketData(socket).spectatingRoom === roomId) {
+          return callback({ state: buildSpectatorState(game, io) });
         }
 
         const spectatorCount = countSpectators(io, roomId);
@@ -709,25 +883,33 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // MOVE
     // --------------------------------------------------------
-    socket.on('move', async (roomId: string, row: number, col: number, callback) => {
+    socket.on('move', async (roomIdRaw: string, row: number, col: number, callback) => {
       if (typeof callback !== 'function') return;
       if (!checkMoveRate(socket.id)) {
         logger.warn(`Rate limit: move from ${socket.id}`);
         return callback({ error: 'Слишком быстро. Подождите секунду.' });
       }
+      const roomId = normalizeRoomId(roomIdRaw);
       const validation = MoveSchema.safeParse({ roomId, row, col });
-      if (!validation.success) {
+      if (!validation.success || !roomId) {
         return callback({ error: 'Недопустимые координаты' });
       }
+
+      let replied = false;
+      const reply = (response: unknown) => {
+        if (replied) return;
+        replied = true;
+        callback(response);
+      };
 
       const mutex = getRoomMutex(roomId);
       const release = await mutex.acquire();
       try {
         logger.info(`move from ${socket.id} in ${roomId} (${row},${col})`);
         const game = games.get(roomId);
-        if (!game) return callback({ error: 'Игра не найдена' });
-        if (!isPlayer(game, socket.id)) {
-          return callback({ error: 'Только игроки могут ходить' });
+        if (!game) return reply({ error: 'Игра не найдена' });
+        if (!isSocketOnline(io, socket.id) || !isPlayer(game, socket.id)) {
+          return reply({ error: 'Только игроки могут ходить' });
         }
 
         // === REPLAY: запомнить начальную доску при первом ходе ===
@@ -735,7 +917,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         const initialBoardSnapshot = isFirstMove ? game.board.map(r => [...r]) : null;
 
         const success = game.makeMove(row, col, socket.id);
-        if (!success) return callback({ error: 'Недопустимый ход' });
+        if (!success) return reply({ error: 'Недопустимый ход' });
 
         // === REPLAY: сохранить meta при первом ходе ===
         // Не блокируем игровой цикл ожиданием Redis: запись реплея
@@ -766,12 +948,16 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         if (game.winner) {
           handleGameFinished(io, roomId, game);
         } else {
+          // Если соперник не в сети, новый ход должен сразу встать на паузу.
+          syncRoomTimer(io, game);
           sendPersonalGameState(io, game);
           sendSpectatorGameState(io, game);
           saveGame(roomId, game);
         }
-        callback({ success: true });
-
+        reply({ success: true });
+      } catch (err) {
+        logger.error(`move error in ${roomId}:`, err);
+        reply({ error: 'Не удалось выполнить ход' });
       } finally {
         release();
       }
@@ -780,9 +966,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // RESTART ROUND
     // --------------------------------------------------------
-    socket.on('restart_round', (roomId: string, callback) => {
+    socket.on('restart_round', (roomIdRaw: string, callback) => {
       if (!hasCallback(callback)) return;
-      if (typeof roomId !== 'string' || !roomId) {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) {
         return callback({ error: 'Некорректный roomId' });
       }
       logger.info(`restart_round from ${socket.id} in ${roomId}`);
@@ -795,6 +982,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         const started = game.voteRestart(socket.id);
         if (started) {
           attachRoomTimer(io, roomId, game);
+          syncRoomTimer(io, game);
           saveGame(roomId, game);
           sendPersonalGameState(io, game);
           sendSpectatorGameState(io, game);
@@ -810,9 +998,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // RESET ROOM
     // --------------------------------------------------------
-    socket.on('reset_room', (roomId: string, callback) => {
+    socket.on('reset_room', (roomIdRaw: string, callback) => {
       if (!hasCallback(callback)) return;
-      if (typeof roomId !== 'string' || !roomId) {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) {
         return callback({ error: 'Некорректный roomId' });
       }
       logger.info(`reset_room from ${socket.id} in ${roomId}`);
@@ -825,6 +1014,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
         const success = game.voteReset(socket.id);
         if (success) {
           attachRoomTimer(io, roomId, game);
+          syncRoomTimer(io, game);
           saveGame(roomId, game);
           sendPersonalGameState(io, game);
           sendSpectatorGameState(io, game);
@@ -840,9 +1030,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // FORFEIT
     // --------------------------------------------------------
-    socket.on('forfeit', (roomId: string, callback) => {
+    socket.on('forfeit', (roomIdRaw: string, callback) => {
       if (!hasCallback(callback)) return;
-      if (typeof roomId !== 'string' || !roomId) {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) {
         return callback({ error: 'Некорректный roomId' });
       }
       logger.info(`forfeit from ${socket.id} in ${roomId}`);
@@ -870,25 +1061,29 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // LEAVE ROOM
     // --------------------------------------------------------
-    socket.on('leave_room', (roomId: string) => {
-      if (typeof roomId !== 'string' || !roomId) return;
+    socket.on('leave_room', (roomIdRaw: string) => {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) return;
       logger.info(`leave_room from ${socket.id} in ${roomId}`);
       withRoomLock(roomId, () => {
         const game = games.get(roomId);
         const isRed = !!game && game.players.red === socket.id;
         const isBlack = !!game && game.players.black === socket.id;
 
-        // Это не игрок данной комнаты — возможно, зритель.
+        // Это не игрок данной комнаты — возможно, зритель или старый сокет,
+        // заменённый после реконнекта. В любом случае выходим из Socket.IO-комнаты.
         if (!game || (!isRed && !isBlack)) {
           const data = socketData(socket);
+          socket.leave(roomId);
           if (data.spectatingRoom === roomId) {
-            socket.leave(roomId);
             data.isSpectator = false;
             data.spectatingRoom = null;
             logger.info(`Spectator ${socket.id} left room ${roomId}`);
           }
           return;
         }
+
+        clearDisconnectTimer(roomId, socket.id);
 
         const maxWins = game.maxWins;
         const hostSkin = game.hostSkin;
@@ -924,7 +1119,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
           notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
           finalizeRoom(roomId, game);
           logger.info(`Room ${roomId} deleted (empty)`);
-        } else if (!io.sockets.sockets.has(game.players.red || game.players.black!)) {
+        } else if (!isSocketOnline(io, game.players.red || game.players.black)) {
           // Оставшийся слот принадлежит уже отключённому игроку —
           // не создаём фантомную комнату, а освобождаем её.
           notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
@@ -934,10 +1129,12 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
           // Остался один игрок — пересоздаём игру
           notifySpectatorsRoomClosed(io, roomId, 'Один из игроков покинул игру');
 
-          const remainingSocketId = game.players.red || game.players.black!;
+          const remainingSocketId = (game.players.red || game.players.black)!;
           const remainingSocket = io.sockets.sockets.get(remainingSocketId)!;
           // Игрок вышел — сбрасываем индикатор набора у оставшегося.
           remainingSocket.emit('opponent_typing', false);
+          // Новый соперник не должен видеть переписку с предыдущим.
+          chatMessages.delete(roomId);
           const isRemainingRed = game.players.red === remainingSocketId;
           const remainingPlayerId = isRemainingRed ? hostPlayerId : guestPlayerId;
           const remainingToken = isRemainingRed ? hostToken : guestToken;
@@ -951,7 +1148,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
             if (newCreatorPlayerId) incrementUserRoomCount(newCreatorPlayerId);
           }
 
-          const newGame = new Game(maxWins);
+          const newGame = new Game(maxWins, game.turnDuration);
           newGame.roomId = roomId;
           newGame.isPrivate = wasPrivate;
           newGame.creatorPlayerId = newCreatorPlayerId;
@@ -1012,6 +1209,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       // Сбрасываем spectator-флаги, но не выходим из обработки игровых комнат:
       // сокет может быть игроком в одной комнате и зрителем в другой.
       const disconnectedData = socketData(socket);
+      disconnectedData.disconnected = true;
       const spectatingRoom = disconnectedData.spectatingRoom;
       if (disconnectedData.isSpectator && spectatingRoom) {
         socket.leave(spectatingRoom);
@@ -1026,51 +1224,25 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
             const otherSocket = io.sockets.sockets.get(otherSocketId);
             otherSocket?.emit('opponent_typing', false);
           }
+
+          // Часы хода замирают на время grace-периода: иначе ход может
+          // сгореть/смениться, пока игрок переподключается.
+          if (game.status === 'playing') {
+            game.pauseTimer();
+          }
           sendPersonalGameState(io, game);
           sendSpectatorGameState(io, game);
 
-          const otherConnected = !!otherSocketId && io.sockets.sockets.has(otherSocketId);
+          const otherConnected = isSocketOnline(io, otherSocketId);
           // Если партия уже завершена и второй игрок тоже не в сети,
           // комнату можно освобождать (реванш уже некому запросить).
           if (game.status === 'finished' && !otherConnected) {
+            notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
             finalizeRoom(roomId, game);
             continue;
           }
 
-          const timerKey = `${roomId}_${socket.id}`;
-          if (disconnectTimers.has(timerKey)) {
-            clearTimeout(disconnectTimers.get(timerKey)!);
-            disconnectTimers.delete(timerKey);
-          }
-          const scheduledGame = game;
-          const timer = setTimeout(() => {
-            disconnectTimers.delete(timerKey);
-            withRoomLock(roomId, () => {
-              const currentGame = games.get(roomId);
-              if (!currentGame || currentGame !== scheduledGame) return;
-              if (
-                currentGame.status === 'playing' &&
-                (currentGame.players.red === socket.id || currentGame.players.black === socket.id)
-              ) {
-                const winner = currentGame.players.red === socket.id ? 'black' : 'red';
-                currentGame.winner = winner;
-                currentGame.handleGameOver();
-                logger.info(`Room ${roomId}: auto-forfeit, winner: ${winner}`);
-                handleGameFinished(io, roomId, currentGame);
-              }
-
-              // Подчищаем комнаты, в которых после завершения/ожидания
-              // не осталось ни одного подключённого игрока.
-              if (games.get(roomId) !== currentGame) return;
-              const anyConnected = [currentGame.players.red, currentGame.players.black]
-                .some(id => !!id && io.sockets.sockets.has(id));
-              if (!anyConnected && (currentGame.status === 'waiting' || currentGame.status === 'finished')) {
-                notifySpectatorsRoomClosed(io, roomId, 'Игроки покинули комнату');
-                finalizeRoom(roomId, currentGame);
-              }
-            }).catch(err => logger.error(`Auto-forfeit failed for ${roomId}:`, err));
-          }, 60000);
-          disconnectTimers.set(timerKey, timer);
+          scheduleDisconnectTimer(io, roomId, socket.id, disconnectGraceMs, game);
         }
       }
     });
@@ -1078,11 +1250,12 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // CHAT MESSAGE
     // --------------------------------------------------------
-    socket.on('typing', (roomId: string, isTyping: boolean) => {
-      if (typeof roomId !== 'string') return;
+    socket.on('typing', (roomIdRaw: string, isTyping: boolean) => {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) return;
       const game = games.get(roomId);
       if (!game) return;
-      if (!isPlayer(game, socket.id)) return;
+      if (!isSocketOnline(io, socket.id) || !isPlayer(game, socket.id)) return;
 
       const opponentId = game.players.red === socket.id ? game.players.black : game.players.red;
       if (!opponentId) return;
@@ -1090,7 +1263,10 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       oppSocket?.emit('opponent_typing', !!isTyping);
     });
 
-    socket.on('chat_message', (roomId: string, text: string) => {
+    socket.on('chat_message', (roomIdRaw: string, text: string) => {
+      if (typeof roomIdRaw !== 'string' || typeof text !== 'string') return;
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) return;
       if (!checkChatRate(socket.id)) {
         logger.warn(`Rate limit: chat from ${socket.id}`);
         return;
@@ -1099,7 +1275,7 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       if (!sanitizedText) return;
       const game = games.get(roomId);
       if (!game) return;
-      if (!isPlayer(game, socket.id)) return; // зритель не может писать
+      if (!isSocketOnline(io, socket.id) || !isPlayer(game, socket.id)) return; // зритель не может писать
 
       let sender = 'Игрок';
       if (socket.id === game.hostSocketId) {
@@ -1123,10 +1299,12 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
     // --------------------------------------------------------
     // CLEAR CHAT
     // --------------------------------------------------------
-    socket.on('clear_chat', (roomId: string) => {
+    socket.on('clear_chat', (roomIdRaw: string) => {
+      const roomId = normalizeRoomId(roomIdRaw);
+      if (!roomId) return;
       const game = games.get(roomId);
       if (!game) return;
-      if (!isPlayer(game, socket.id)) return;
+      if (!isSocketOnline(io, socket.id) || !isPlayer(game, socket.id)) return;
       if (chatMessages.has(roomId)) {
         chatMessages.set(roomId, []);
         io.to(roomId).emit('chat_cleared');
@@ -1142,8 +1320,8 @@ export function setupSocket(io: Server, loadedGames: Map<string, Game>): void {
       for (const [roomId, game] of games.entries()) {
         // Не мутируем состояние игры: отключённый игрок может переподключиться
         // в течение grace-периода, а слот должен оставаться за ним.
-        const redOnline = !!game.players.red && io.sockets.sockets.has(game.players.red);
-        const blackOnline = !!game.players.black && io.sockets.sockets.has(game.players.black);
+        const redOnline = isSocketOnline(io, game.players.red);
+        const blackOnline = isSocketOnline(io, game.players.black);
         const onlineCount = (redOnline ? 1 : 0) + (blackOnline ? 1 : 0);
 
         // Завершённые комнаты не показываем в списке открытых:
@@ -1377,22 +1555,25 @@ function sendPersonalGameState(io: Server, game: Game): void {
   }
 }
 
+function buildGameOverData(game: Game, color: 'red' | 'black') {
+  const yourResult = game.winner === 'draw'
+    ? 'draw'
+    : game.winner === color
+      ? 'win'
+      : 'lose';
+  return { winner: game.winner, yourResult, seriesWinner: game.seriesWinner };
+}
+
 function sendPersonalGameOver(io: Server, game: Game): void {
   const redId = game.players.red;
   const blackId = game.players.black;
 
-  const resultForRed = game.winner === 'red' ? 'win' : game.winner === 'draw' ? 'draw' : 'lose';
-  const resultForBlack = game.winner === 'black' ? 'win' : game.winner === 'draw' ? 'draw' : 'lose';
-
-  const dataRed = { winner: game.winner, yourResult: resultForRed, seriesWinner: game.seriesWinner };
-  const dataBlack = { winner: game.winner, yourResult: resultForBlack, seriesWinner: game.seriesWinner };
-
   if (redId) {
     const redSocket = io.sockets.sockets.get(redId);
-    if (redSocket) redSocket.emit('game_over', dataRed);
+    if (redSocket) redSocket.emit('game_over', buildGameOverData(game, 'red'));
   }
   if (blackId) {
     const blackSocket = io.sockets.sockets.get(blackId);
-    if (blackSocket) blackSocket.emit('game_over', dataBlack);
+    if (blackSocket) blackSocket.emit('game_over', buildGameOverData(game, 'black'));
   }
 }

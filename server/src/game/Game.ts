@@ -39,6 +39,7 @@ export class Game {
   public turnStartedAt: number = Date.now();
   public turnDuration: number = 30_000;
   private turnTimer: NodeJS.Timeout | null = null;
+  private pausedRemainingMs: number | null = null;
   private onTimerExpired: (() => void) | null = null;
 
   public lastMove: { row: number; col: number } | null = null;
@@ -68,6 +69,7 @@ export class Game {
       clearTimeout(this.turnTimer);
       this.turnTimer = null;
     }
+    this.pausedRemainingMs = null;
   }
 
   private startTurnTimer() {
@@ -80,22 +82,47 @@ export class Game {
     }, this.turnDuration);
   }
 
+  /**
+   * Замораживает часы хода (например, пока один из игроков не в сети).
+   * Оставшееся время сохраняется до resumeTimer().
+   */
+  public pauseTimer(): void {
+    if (this.status !== 'playing' || this.pausedRemainingMs !== null) return;
+    const remaining = Math.max(0, this.turnDuration - (Date.now() - this.turnStartedAt));
+    this.clearTurnTimer();
+    this.pausedRemainingMs = remaining;
+  }
+
   public resumeTimer(): void {
     if (this.status !== 'playing') return;
+    const remaining = this.pausedRemainingMs !== null
+      ? this.pausedRemainingMs
+      : Math.max(0, this.turnDuration - (Date.now() - this.turnStartedAt));
     this.clearTurnTimer();
-    const elapsed = Date.now() - this.turnStartedAt;
-    let remaining = this.turnDuration - elapsed;
-    if (remaining < 1000) {
+    let delay = remaining;
+    if (delay < 1000) {
       // Сервер/игрок отсутствовали дольше таймера — даём полный новый ход,
       // иначе игра «сгорит» сразу после переподключения/рестарта.
       this.turnStartedAt = Date.now();
-      remaining = this.turnDuration;
+      delay = this.turnDuration;
+    } else {
+      // Сдвигаем старт так, чтобы клиентский таймер показывал остаток паузы.
+      this.turnStartedAt = Date.now() - (this.turnDuration - delay);
     }
     this.turnTimer = setTimeout(() => {
       if (this.status === 'playing' && this.onTimerExpired) {
         this.onTimerExpired();
       }
-    }, remaining);
+    }, delay);
+  }
+
+  public isTimerPaused(): boolean {
+    return this.status === 'playing' && this.pausedRemainingMs !== null;
+  }
+
+  public getTimerRemainingMs(): number {
+    if (this.pausedRemainingMs !== null) return Math.max(0, this.pausedRemainingMs);
+    return Math.max(0, this.turnDuration - (Date.now() - this.turnStartedAt));
   }
 
   /** Останавливает таймер и отвязывает callback (для удалённых/заброшенных игр). */

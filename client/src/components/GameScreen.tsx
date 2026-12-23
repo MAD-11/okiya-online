@@ -134,7 +134,13 @@ const GameScreen: React.FC<GameScreenProps> = ({
           {gameState.status === 'playing' && !isSpectator && (
             <div style={{ textAlign: 'center' }}>
               <p style={styles.turnIndicator} role="status" aria-live="polite">{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
-              <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
+              <Timer
+                turnStartedAt={gameState.turnStartedAt}
+                turnDuration={gameState.turnDuration}
+                serverNow={gameState.serverNow}
+                paused={!!gameState.turnPaused}
+                pausedRemainingMs={gameState.turnRemainingMs}
+              />
             </div>
           )}
           {showGameOverBlock && (
@@ -207,7 +213,13 @@ const GameScreen: React.FC<GameScreenProps> = ({
       {gameState.status === 'playing' && !isSpectator && (
         <div style={{ marginBottom: 4, textAlign: 'center' }}>
           <p style={styles.turnIndicator} role="status" aria-live="polite">{gameState.currentPlayer === gameState.myColor ? '☀️ Ваш ход' : '🌙 Ход противника'}</p>
-          <Timer turnStartedAt={gameState.turnStartedAt} turnDuration={gameState.turnDuration} serverNow={gameState.serverNow} />
+          <Timer
+            turnStartedAt={gameState.turnStartedAt}
+            turnDuration={gameState.turnDuration}
+            serverNow={gameState.serverNow}
+            paused={!!gameState.turnPaused}
+            pausedRemainingMs={gameState.turnRemainingMs}
+          />
         </div>
       )}
       <div style={styles.gameLayoutDesktop}>

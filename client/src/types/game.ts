@@ -27,6 +27,8 @@ export interface GameState {
   isHost: boolean;
   turnStartedAt: number;
   turnDuration: number;
+  turnPaused?: boolean;
+  turnRemainingMs?: number;
   serverNow?: number;
   lastMove: { row: number; col: number } | null;
   opponentConnected: boolean;
