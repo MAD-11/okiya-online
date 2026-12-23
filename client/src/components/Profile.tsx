@@ -18,8 +18,25 @@ interface Stats {
   draws: number;
   rating: number;
   puzzlesSolved: number;
+  dailyStreak?: number;
+  bestDailyStreak?: number;
+  dailySolvedToday?: boolean;
+  dailyTotal?: number;
   history: GameResult[];
 }
+
+const emptyStats: Stats = {
+  games: 0,
+  wins: 0,
+  draws: 0,
+  rating: 1000,
+  puzzlesSolved: 0,
+  dailyStreak: 0,
+  bestDailyStreak: 0,
+  dailySolvedToday: false,
+  dailyTotal: 0,
+  history: [],
+};
 
 const Profile: React.FC<{ onClose: () => void; socket: Socket | null; playerId: string }> = ({ onClose, socket, playerId }) => {
   const [stats, setStats] = useState<Stats | null>(null);
@@ -32,11 +49,11 @@ const Profile: React.FC<{ onClose: () => void; socket: Socket | null; playerId: 
       setLoading(true);
       socket.emit('get_profile', playerId, (data: Stats) => {
         if (cancelled) return;
-        setStats(data || { games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] });
+        setStats(data || emptyStats);
         setLoading(false);
       });
     } else {
-      setStats({ games: 0, wins: 0, draws: 0, rating: 1000, puzzlesSolved: 0, history: [] });
+      setStats(emptyStats);
       setLoading(false);
     }
     return () => { cancelled = true; };
@@ -87,6 +104,25 @@ const Profile: React.FC<{ onClose: () => void; socket: Socket | null; playerId: 
               <div style={styles.puzzleInfo}>
                 <span style={styles.puzzleValue}>{stats.puzzlesSolved}</span>
                 <span style={styles.puzzleLabel}>пазлов решено</span>
+              </div>
+            </div>
+
+            <div style={styles.dailyBadge}>
+              <div style={styles.dailyHeader}>
+                <span style={styles.dailyStatus}>
+                  {stats.dailySolvedToday ? '✅ Пазл дня решён' : '📅 Пазл дня ещё не решён'}
+                </span>
+                <span style={styles.dailyTotal}>Всего: {stats.dailyTotal ?? 0}</span>
+              </div>
+              <div style={styles.dailyRow}>
+                <div style={styles.dailyStat}>
+                  <span style={styles.dailyStatValue}>🔥 {stats.dailyStreak ?? 0}</span>
+                  <span style={styles.dailyStatLabel}>серия</span>
+                </div>
+                <div style={styles.dailyStat}>
+                  <span style={styles.dailyStatValue}>🏆 {stats.bestDailyStreak ?? 0}</span>
+                  <span style={styles.dailyStatLabel}>рекорд серии</span>
+                </div>
               </div>
             </div>
 
@@ -210,6 +246,36 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundClip: 'text',
   },
   puzzleLabel: { fontSize: '11px', color: 'var(--secondary-text)', textTransform: 'uppercase', letterSpacing: '1px' },
+  dailyBadge: {
+    padding: '14px 20px',
+    marginBottom: '20px',
+    background: 'var(--card-bg)',
+    borderRadius: '16px',
+    border: '1px solid var(--border)',
+  },
+  dailyHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '10px',
+    marginBottom: '12px',
+    flexWrap: 'wrap',
+  },
+  dailyStatus: { fontSize: '13px', fontWeight: 600 },
+  dailyTotal: { fontSize: '12px', color: 'var(--secondary-text)' },
+  dailyRow: { display: 'flex', gap: '12px' },
+  dailyStat: {
+    flex: 1,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    padding: '10px',
+    borderRadius: '12px',
+    background: 'rgba(255,255,255,0.03)',
+    border: '1px solid var(--border)',
+  },
+  dailyStatValue: { fontSize: '18px', fontWeight: 700 },
+  dailyStatLabel: { fontSize: '10px', color: 'var(--secondary-text)', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '2px' },
   historySection: { marginTop: '20px', borderTop: '1px solid var(--border)', paddingTop: '16px' },
   historyTitle: { fontSize: '14px', fontWeight: 600, marginBottom: '12px', color: 'var(--secondary-text)', textTransform: 'uppercase', letterSpacing: '1px' },
   historyList: { maxHeight: '320px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' },

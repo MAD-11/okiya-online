@@ -25,8 +25,9 @@ const TutorialGame = lazy(() => import('./TutorialGame'));
 const BotGame = lazy(() => import('./BotGame'));
 const PuzzleGame = lazy(() => import('./PuzzleGame'));
 const PuzzleList = lazy(() => import('./PuzzleList'));
+const Leaderboard = lazy(() => import('./Leaderboard'));
 const Onboarding = lazy(() => import('./Onboarding'));
-import { PuzzleDifficulty } from '../types/game';
+import { PuzzleMode } from '../types/game';
 import { computeValidMoves } from '../game/moves';
 import {
   STORAGE_KEYS,
@@ -68,6 +69,7 @@ const Game: React.FC = () => {
   const [personalGameOver, setPersonalGameOver] = useState<string | null>(null);
   const [waitingRestart, setWaitingRestart] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showRoomList, setShowRoomList] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -88,7 +90,7 @@ const Game: React.FC = () => {
   const [showTutorial, setShowTutorial] = useState(false);
   const [showBotGame, setShowBotGame] = useState(false);
   const [showPuzzles, setShowPuzzles] = useState(false);
-  const [puzzleDifficulty, setPuzzleDifficulty] = useState<PuzzleDifficulty | null>(null);
+  const [puzzleMode, setPuzzleMode] = useState<PuzzleMode | null>(null);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('medium');
   const [showOnboarding, setShowOnboarding] = useState<boolean>(
     () => !localStorage.getItem(STORAGE_KEYS.onboarded),
@@ -497,6 +499,7 @@ const Game: React.FC = () => {
         onOpenJoin={() => setShowJoinModal(true)}
         onOpenRooms={() => setShowRoomList(true)}
         onOpenProfile={() => setShowProfile(true)}
+        onOpenLeaderboard={() => setShowLeaderboard(true)}
         onOpenSettings={() => setShowSettings(true)}
         onOpenRules={() => setShowRules(true)}
         onOpenPuzzles={() => setShowPuzzles(true)}
@@ -556,6 +559,15 @@ const Game: React.FC = () => {
           <div style={styles.modalOverlay} onClick={() => setShowProfile(false)}>
             <ModalTrap style={styles.modal} onClose={() => setShowProfile(false)} ariaLabel="Профиль игрока">
               <Profile onClose={() => setShowProfile(false)} socket={socket} playerId={playerId} />
+            </ModalTrap>
+          </div>
+        </Suspense>
+      )}
+      {!gameState && showLeaderboard && (
+        <Suspense fallback={null}>
+          <div style={styles.modalOverlay} onClick={() => setShowLeaderboard(false)}>
+            <ModalTrap style={styles.modal} onClose={() => setShowLeaderboard(false)} ariaLabel="Таблица лидеров">
+              <Leaderboard onClose={() => setShowLeaderboard(false)} socket={socket} playerId={playerId} />
             </ModalTrap>
           </div>
         </Suspense>
@@ -642,24 +654,27 @@ const Game: React.FC = () => {
           <BotGame difficulty={botDifficulty} onClose={() => setShowBotGame(false)} />
         </Suspense>
       )}
-      {showPuzzles && puzzleDifficulty === null && (
+      {showPuzzles && puzzleMode === null && (
         <Suspense fallback={<LoadingScreen />}>
           <PuzzleList
-            onSelect={(d) => setPuzzleDifficulty(d)}
+            onSelect={(d) => setPuzzleMode({ kind: 'practice', difficulty: d })}
+            onSelectDaily={() => setPuzzleMode({ kind: 'daily' })}
             onClose={() => setShowPuzzles(false)}
+            socket={socket}
+            playerId={playerId}
           />
         </Suspense>
       )}
-      {showPuzzles && puzzleDifficulty !== null && (
+      {showPuzzles && puzzleMode !== null && (
         <Suspense fallback={<LoadingScreen />}>
           <PuzzleGame
-            difficulty={puzzleDifficulty}
+            mode={puzzleMode}
             playerId={playerId}
             socket={socket}
-            onChangeDifficulty={() => setPuzzleDifficulty(null)}
+            onChangeDifficulty={() => setPuzzleMode(null)}
             onClose={() => {
               setShowPuzzles(false);
-              setPuzzleDifficulty(null);
+              setPuzzleMode(null);
             }}
           />
         </Suspense>
