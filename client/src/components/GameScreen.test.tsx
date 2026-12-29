@@ -166,4 +166,24 @@ describe('GameScreen: действия после партии и серии', (
     );
     expect(screen.getByText('Ожидание нового соперника…')).toBeTruthy();
   });
+
+  test('при закрытой вкладке соперника показывает обратный отсчёт reconnect-grace', () => {
+    const now = Date.now();
+    renderGame(
+      baseState({
+        status: 'playing',
+        roundFinished: false,
+        seriesWinner: null,
+        myScore: 1,
+        opponentScore: 0,
+        opponentConnected: false,
+        opponentLeft: false,
+        opponentGraceEndsAt: now + 15_000,
+        serverNow: now,
+      }),
+    );
+    expect(screen.getByText('Соперник не в сети.')).toBeTruthy();
+    expect(screen.getByText(/Ожидание возвращения: \d+с/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Следующая партия' })).toBeNull();
+  });
 });
