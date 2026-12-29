@@ -6,8 +6,8 @@ import { setupSocket } from '../src/socket/handler';
 import { getPlayerStats } from '../src/stats';
 
 const RUN_ID = `leave-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-const LEAVE_GRACE_MS = 120;
-const DISCONNECT_GRACE_MS = 120;
+const LEAVE_GRACE_MS = 250;
+const DISCONNECT_GRACE_MS = 250;
 
 let httpServer: HttpServer;
 let io: Server;
@@ -99,6 +99,14 @@ afterAll(async () => {
   await cleanupPlayer(`${RUN_ID}-round-guest`);
   await cleanupPlayer(`${RUN_ID}-list-host`);
   await cleanupPlayer(`${RUN_ID}-list-guest`);
+  await cleanupPlayer(`${RUN_ID}-refresh-host`);
+  await cleanupPlayer(`${RUN_ID}-refresh-guest`);
+  await cleanupPlayer(`${RUN_ID}-both-host`);
+  await cleanupPlayer(`${RUN_ID}-both-guest`);
+  await cleanupPlayer(`${RUN_ID}-best5-host`);
+  await cleanupPlayer(`${RUN_ID}-best5-guest`);
+  await cleanupPlayer(`${RUN_ID}-vote-host`);
+  await cleanupPlayer(`${RUN_ID}-vote-guest`);
 });
 
 describe('Выход игрока из серии до 5 побед', () => {
@@ -323,8 +331,22 @@ describe('Выход игрока из серии до 5 побед', () => {
     await startedPromise;
 
     const autoForfeitPromise = waitEventWhere(host, 'game_over', () => true);
+    const disconnectedPromise = waitEventWhere(
+      host,
+      'game_state',
+      (s: any) =>
+        s.status === 'playing' &&
+        s.opponentConnected === false &&
+        s.turnPaused === true,
+    );
     const choicePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'choice');
     guest.disconnect();
+
+    // Пока соперник не вернулся, клиент видит паузу таймера и дедлайн grace.
+    const disconnected = await disconnectedPromise;
+    expect(disconnected.opponentLeft).toBe(false);
+    expect(typeof disconnected.opponentGraceEndsAt).toBe('number');
+    expect(disconnected.opponentGraceEndsAt).toBeGreaterThan(Date.now());
 
     const autoForfeit = await autoForfeitPromise;
     expect(autoForfeit.yourResult).toBe('win');
@@ -481,5 +503,215 @@ describe('Выход игрока из серии до 5 побед', () => {
     await wait(40);
     guest.disconnect();
     probe.disconnect();
+  });
+
+  test('реконнект оставшегося игрока во время leave-grace не отменяет таймер выбора', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: `${RUN_ID}-refresh-host`,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    const hostToken = created.playerToken as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-refresh-guest`,
+      nick: 'Guest',
+    });
+
+    // Гость выходит из активной партии — слот зарезервирован на grace.
+    const gracePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'grace');
+    const leaveResult = await emitAck(guest, 'leave_room', roomId);
+    expect(leaveResult.reserved).toBe(true);
+    await gracePromise;
+
+    // Оставшийся игрок обновляет вкладку и переподключается по токену.
+    host.disconnect();
+    const host2 = await connectClient();
+    const reconnect = await emitAck(host2, 'reconnect_room', roomId, hostToken);
+    expect(reconnect.success).toBe(true);
+
+    // Leave-таймер всё ещё должен сработать и перевести комнату в выбор.
+    const choice = await waitEventWhere(
+      host2,
+      'game_state',
+      (s: any) => s.leaveStatus === 'choice',
+      2000,
+    );
+    expect(choice.opponentLeft).toBe(true);
+    expect(choice.leaveStatus).toBe('choice');
+
+    host2.emit('leave_room', roomId);
+    await wait(40);
+    host2.disconnect();
+    guest.disconnect();
+  });
+
+  test('если вкладку закрыли оба игрока, комната закрывается без присуждения победы', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const hostId = `${RUN_ID}-both-host`;
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: hostId,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    const hostToken = created.playerToken as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-both-guest`,
+      nick: 'Guest',
+    });
+
+    host.disconnect();
+    guest.disconnect();
+    await wait(DISCONNECT_GRACE_MS * 2 + 100);
+
+    const probe = await connectClient();
+    const retry = await emitAck(probe, 'reconnect_room', roomId, hostToken);
+    expect(retry.error).toMatch(/не найдена/i);
+    const stats = await getPlayerStats(hostId);
+    expect(stats.games).toBe(0);
+    probe.disconnect();
+  });
+
+  test('закрытие вкладки в серии до 5 побед: пауза, авто-поражение раунда и присуждение серии', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const hostId = `${RUN_ID}-best5-host`;
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 5,
+      playerId: hostId,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-best5-guest`,
+      nick: 'Guest',
+    });
+
+    // Первая партия за хостом: 1:0.
+    let overPromise = waitEventWhere(host, 'game_over', () => true);
+    await emitAck(guest, 'forfeit', roomId);
+    await overPromise;
+
+    // Вторая партия: цвета сменились, соперник закрывает вкладку.
+    const startedPromise = waitEventWhere(host, 'game_state', (s: any) => s.status === 'playing');
+    await emitAck(host, 'restart_round', roomId);
+    await emitAck(guest, 'restart_round', roomId);
+    const playing = await startedPromise;
+    expect(playing.myScore).toBe(1);
+    expect(playing.opponentScore).toBe(0);
+
+    const disconnectedPromise = waitEventWhere(
+      host,
+      'game_state',
+      (s: any) => s.status === 'playing' && s.opponentConnected === false && s.turnPaused === true,
+    );
+    const autoForfeitPromise = waitEventWhere(host, 'game_over', () => true);
+    const choicePromise = waitEventWhere(host, 'game_state', (s: any) => s.leaveStatus === 'choice');
+    guest.disconnect();
+
+    const disconnected = await disconnectedPromise;
+    expect(typeof disconnected.opponentGraceEndsAt).toBe('number');
+    expect(disconnected.turnPaused).toBe(true);
+
+    const autoForfeit = await autoForfeitPromise;
+    expect(autoForfeit.yourResult).toBe('win');
+    expect(autoForfeit.seriesWinner).toBeNull();
+
+    const choice = await choicePromise;
+    expect(choice.status).toBe('finished');
+    expect(choice.leaveStatus).toBe('choice');
+    expect(choice.myScore).toBe(2);
+    expect(choice.opponentScore).toBe(0);
+    expect(choice.maxWins).toBe(5);
+
+    const claimOverPromise = waitEventWhere(host, 'game_over', () => true);
+    const waitingStatePromise = waitEventWhere(host, 'game_state', (s: any) => s.status === 'waiting');
+    const claim = await emitAck(host, 'claim_victory', roomId);
+    expect(claim.success).toBe(true);
+    expect(claim.awarded).toBe(true);
+    const [claimOver, waitingState] = await Promise.all([claimOverPromise, waitingStatePromise]);
+    expect(claimOver.yourResult).toBe('win');
+    expect(waitingState.status).toBe('waiting');
+    expect(waitingState.maxWins).toBe(5);
+    expect(waitingState.myScore).toBe(0);
+
+    await waitFor(async () => {
+      const stats = await getPlayerStats(hostId);
+      return stats.games >= 1 && stats.history.some((g) => g.maxWins === 5);
+    });
+    const stats = await getPlayerStats(hostId);
+    expect(stats.wins).toBe(1);
+
+    host.emit('leave_room', roomId);
+    await wait(40);
+    host.disconnect();
+  });
+
+  test('голос вышедшего игрока не засчитывается повторно после реконнекта с новым сокетом', async () => {
+    const host = await connectClient();
+    const guest = await connectClient();
+    const created = await emitAck(host, 'create_room', {
+      maxWins: 3,
+      playerId: `${RUN_ID}-vote-host`,
+      nick: 'Host',
+    });
+    const roomId = created.roomId as string;
+    const hostToken = created.playerToken as string;
+    await emitAck(guest, 'join_room', {
+      roomId,
+      playerId: `${RUN_ID}-vote-guest`,
+      nick: 'Guest',
+    });
+
+    // Партия завершена 1:0, серия продолжается.
+    const overPromise = waitEventWhere(host, 'game_over', () => true);
+    await emitAck(guest, 'forfeit', roomId);
+    await overPromise;
+
+    // Хост голосует за следующую партию, затем выходит из серии.
+    const hostVote = await emitAck(host, 'restart_round', roomId);
+    expect(hostVote.error).toBeUndefined();
+    const leaveResult = await emitAck(host, 'leave_room', roomId);
+    expect(leaveResult.reserved).toBe(true);
+
+    // Хост возвращается с новым socket.id по токену.
+    const host2 = await connectClient();
+    const reconnect = await emitAck(host2, 'reconnect_room', roomId, hostToken);
+    expect(reconnect.success).toBe(true);
+
+    let started = false;
+    const onState = (s: any) => {
+      if (s.status === 'playing') started = true;
+    };
+    host2.on('game_state', onState);
+    guest.on('game_state', onState);
+
+    // Его новый голос не должен складываться с устаревшим голосом старого сокета.
+    const newVote = await emitAck(host2, 'restart_round', roomId);
+    expect(newVote.error).toBeUndefined();
+    await wait(80);
+    expect(started).toBe(false);
+
+    // Новая партия стартует только после голоса гостя.
+    const startedPromise = waitEventWhere(host2, 'game_state', (s: any) => s.status === 'playing');
+    const guestVote = await emitAck(guest, 'restart_round', roomId);
+    expect(guestVote.error).toBeUndefined();
+    const nextRound = await startedPromise;
+    expect(nextRound.status).toBe('playing');
+
+    host2.off('game_state', onState);
+    guest.off('game_state', onState);
+    host2.emit('leave_room', roomId);
+    guest.emit('leave_room', roomId);
+    await wait(40);
+    host2.disconnect();
+    guest.disconnect();
   });
 });

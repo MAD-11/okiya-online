@@ -124,22 +124,28 @@ const Game: React.FC = () => {
       setLeftGameSeconds(0);
       return;
     }
+    let id: ReturnType<typeof setInterval> | null = null;
     const tick = () => {
       const remaining = leftGame.deadline - Date.now();
       if (remaining <= 0) {
-        const saved = readSavedRoomSession(localStorage);
-        if (saved?.roomId === leftGame.roomId) {
-          clearSavedRoomSession(localStorage);
-        }
-        setLeftGame(null);
         setLeftGameSeconds(0);
+        if (id) {
+          clearInterval(id);
+          id = null;
+        }
         return;
       }
       setLeftGameSeconds(Math.ceil(remaining / 1000));
     };
     tick();
-    const id = setInterval(tick, 250);
-    return () => clearInterval(id);
+    // Сохранённую сессию не удаляем: даже после grace-периода соперник может
+    // выбрать «Ждать», и тогда вернуться в партию по токену всё ещё возможно.
+    if (leftGame.deadline > Date.now()) {
+      id = setInterval(tick, 250);
+    }
+    return () => {
+      if (id) clearInterval(id);
+    };
   }, [leftGame]);
 
   useEffect(() => {
@@ -655,7 +661,11 @@ const Game: React.FC = () => {
       )}
       {!gameState && leftGame && (
         <div style={styles.returnBanner} role="status" aria-live="polite">
-          <span>Вы вышли из партии. Можно вернуться: {leftGameSeconds}с</span>
+          <span>
+            {leftGameSeconds > 0
+              ? `Вы вышли из партии. Можно вернуться: ${leftGameSeconds}с`
+              : 'Вы вышли из партии.'}
+          </span>
           <button onClick={handleReturnToGame} style={styles.actionBtn}>
             Вернуться в игру
           </button>

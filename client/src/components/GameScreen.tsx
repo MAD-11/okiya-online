@@ -57,17 +57,27 @@ const GameScreen: React.FC<GameScreenProps> = ({
 }) => {
   const isSpectator = !gameState.myColor;
   const opponentLeft = !!gameState.opponentLeft && !isSpectator;
+  const opponentDisconnected =
+    !isSpectator &&
+    !opponentLeft &&
+    !gameState.opponentConnected &&
+    typeof gameState.opponentGraceEndsAt === 'number';
   const leaveStatus = gameState.leaveStatus ?? null;
+  const countdownEndsAt = opponentLeft && leaveStatus === 'grace'
+    ? gameState.opponentLeftGraceEndsAt
+    : opponentDisconnected
+      ? gameState.opponentGraceEndsAt
+      : null;
   const [graceLeftSec, setGraceLeftSec] = useState(0);
 
   useEffect(() => {
-    if (!opponentLeft || leaveStatus !== 'grace') {
+    if (typeof countdownEndsAt !== 'number') {
       setGraceLeftSec(0);
       return;
     }
     const remainingMs = Math.max(
       0,
-      (gameState.opponentLeftGraceEndsAt ?? 0) - (gameState.serverNow ?? Date.now()),
+      countdownEndsAt - (gameState.serverNow ?? Date.now()),
     );
     const deadline = Date.now() + remainingMs;
     const tick = () => {
@@ -77,9 +87,7 @@ const GameScreen: React.FC<GameScreenProps> = ({
     const id = setInterval(tick, 250);
     return () => clearInterval(id);
   }, [
-    opponentLeft,
-    leaveStatus,
-    gameState.opponentLeftGraceEndsAt,
+    countdownEndsAt,
     gameState.serverNow,
   ]);
 
@@ -94,6 +102,7 @@ const GameScreen: React.FC<GameScreenProps> = ({
     !!personalGameOver ||
     !!gameState.seriesWinner ||
     opponentLeft ||
+    opponentDisconnected ||
     showWaitingForOpponent;
 
   const leaveNotice = opponentLeft ? (
@@ -135,6 +144,15 @@ const GameScreen: React.FC<GameScreenProps> = ({
           </div>
         </>
       )}
+    </div>
+  ) : opponentDisconnected ? (
+    <div style={styles.leaveNotice}>
+      <p style={{ margin: '0 0 6px' }} role="status" aria-live="polite">
+        Соперник не в сети.
+      </p>
+      <p style={{ ...styles.leaveNoticeHint, margin: 0 }}>
+        Ожидание возвращения: {graceLeftSec}с
+      </p>
     </div>
   ) : null;
 

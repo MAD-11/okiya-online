@@ -32,6 +32,7 @@ export interface GameState {
   serverNow?: number;
   lastMove: { row: number; col: number } | null;
   opponentConnected: boolean;
+  opponentGraceEndsAt?: number | null;
   opponentLeft?: boolean;
   opponentLeftGraceEndsAt?: number | null;
   leaveStatus?: 'grace' | 'choice' | 'waiting' | null;
