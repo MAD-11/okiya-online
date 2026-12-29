@@ -93,6 +93,13 @@ okiya-online/
 │   ├── package.json
 │   ├── tsconfig.json
 │   └── vite.config.ts
+├── e2e/                            # Playwright smoke-тесты
+│   ├── helpers.ts                 # Общие хелперы (localStorage, лобби)
+│   ├── smoke.spec.ts              # Онбординг, лобби, настройки, профиль, лидеры
+│   ├── gameplay.spec.ts           # Бот и пазлы
+│   └── multiplayer.spec.ts        # Комната, вход по коду, чат, ходы
+├── playwright.config.ts           # Автозапуск сервера и клиента для E2E
+├── package.json                   # Playwright и скрипты запуска E2E
 ├── server/                         # Node.js-сервер
 │   ├── src/
 │   │   ├── game/
@@ -205,6 +212,21 @@ npm run build         # tsc + vite build (проверка типов и сбо�
 
 Пороги покрытия проверяются в CI для сервера и клиента; при их снижении сборка падает.
 
+### E2E (Playwright)
+
+Smoke-тесты проверяют онбординг, лобби, настройки, правила, профиль, лидерборд, игру с ботом, пазлы и мультиплеер (создание комнаты, вход по коду, чат и ходы).
+
+Нужны запущенный Redis на `localhost:6379` и установленные зависимости клиента и сервера. Playwright сам поднимет сервер и Vite dev-сервер.
+
+```bash
+# в корне репозитория
+npm install
+npx playwright install chromium
+npm run e2e           # headless-запуск
+npm run e2e:headed    # с видимым браузером
+npm run e2e:report    # HTML-отчёт после запуска
+```
+
 ---
 
 ## 📊 CI / CD
@@ -215,8 +237,9 @@ npm run build         # tsc + vite build (проверка типов и сбо�
 2. **Server (Node 22)** — то же
 3. **Client (Node 20)** — типы, тесты с покрытием (Vitest), production build
 4. **Client (Node 22)** — то же
+5. **E2E smoke (Playwright)** — онбординг, лобби, бот, пазлы и мультиплеер с Redis service
 
-Все 4 проверки должны быть зелёными перед мержем PR в `stable-version`.
+Все 5 проверок должны быть зелёными перед мержем PR в `stable-version`.
 
 ### Деплой
 
