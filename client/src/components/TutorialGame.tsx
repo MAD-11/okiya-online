@@ -19,6 +19,92 @@ interface TutorialStep {
   onCorrectMove?: (row: number, col: number, board: BoardType) => void;
 }
 
+const STEPS: TutorialStep[] = [
+  {
+    id: 1,
+    title: '🎲 Первый ход',
+    description: 'Игрок с красными камнями ходит первым. В первый ход можно взять любую фишку с края поля (крайние строки или столбцы), кроме центральных 4 клеток.',
+    setupBoard: () => initBoard(),
+    setupLastPickedTile: () => null,
+    setupCurrentPlayer: () => 'red',
+    hint: 'Кликни на любую фишку в верхнем или нижнем ряду, либо в левом или правом столбце (кроме центра 2×2).',
+  },
+  {
+    id: 2,
+    title: '🌿 Совпадение символов',
+    description: 'Теперь ход чёрных. Нужно взять фишку, у которой растение или явление совпадает с предыдущей взятой фишкой. Предыдущая фишка: 🌸☀️ (сакура+солнце). Подсвечены допустимые ходы.',
+    setupBoard: () => {
+      const b = initBoard();
+      return b;
+    },
+    setupLastPickedTile: () => ({ plant: 'sakura', symbol: 'sun' }),
+    setupCurrentPlayer: () => 'black',
+    hint: 'Нажми на любую фишку, где есть сакура (🌸) или солнце (☀️).',
+  },
+  {
+    id: 3,
+    title: '🏆 Выигрышная комбинация',
+    description: 'Поставь свой камень так, чтобы собрать 4 в ряд по горизонтали. Здесь уже есть 3 красных камня в верхней строке, осталось взять фишку в правом верхнем углу и выиграть.',
+    setupBoard: () => {
+      const b = initBoard();
+      b[0][0] = 'red';
+      b[0][1] = 'red';
+      b[0][2] = 'red';
+      b[0][3] = { plant: 'sakura', symbol: 'sun' };
+      return b;
+    },
+    setupLastPickedTile: () => ({ plant: 'sakura', symbol: 'sun' }),
+    setupCurrentPlayer: () => 'red',
+    expectedMove: { row: 0, col: 3 },
+    hint: 'Кликни на фишку в правом верхнем углу (0,3), чтобы поставить красный камень и выиграть.',
+  },
+  {
+    id: 4,
+    title: '🛡️ Блокировка соперника',
+    description: 'Соперник (чёрные) имеет 3 камня в ряд по вертикали. Поставь свой камень так, чтобы заблокировать его победу.',
+    setupBoard: () => {
+      const b = initBoard();
+      b[0][1] = 'black';
+      b[1][1] = 'black';
+      b[2][1] = 'black';
+      b[3][1] = { plant: 'pine', symbol: 'bird' };
+      return b;
+    },
+    setupLastPickedTile: () => ({ plant: 'pine', symbol: 'bird' }),
+    setupCurrentPlayer: () => 'red',
+    expectedMove: { row: 3, col: 1 },
+    hint: 'Кликни на фишку внизу (3,1), чтобы поставить красный камень и не дать чёрным выстроить ряд.',
+  },
+  {
+    id: 5,
+    title: '🎉 Ничья',
+    description: 'Все клетки заполнены, но победителя нет — ничья. Сделай последний ход, который не приводит к победе.',
+    setupBoard: () => {
+      const b = initBoard();
+      for (let i = 0; i < 4; i++) {
+        for (let j = 0; j < 4; j++) {
+          if (i === 3 && j === 3) {
+            b[i][j] = { plant: 'iris', symbol: 'rain' };
+            continue;
+          }
+          // Шахматная раскраска без линий: исходный (i + j) % 2 даёт
+          // победу красным по главной диагонали и чёрным по побочной,
+          // поэтому две клетки меняем цвет.
+          let isRed = (i + j) % 2 === 0;
+          if (i === 1 && j === 1) isRed = false;
+          if (i === 2 && j === 1) isRed = true;
+          b[i][j] = isRed ? 'red' : 'black';
+        }
+      }
+      return b;
+    },
+    setupLastPickedTile: () => ({ plant: 'iris', symbol: 'rain' }),
+    setupCurrentPlayer: () => 'red',
+    expectedMove: { row: 3, col: 3 },
+    hint: 'Кликни на последнюю фишку в правом нижнем углу (3,3). После этого хода поле заполнится, и победителя не будет — ничья.',
+  },
+];
+
 const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [stepIndex, setStepIndex] = useState(0);
   const [board, setBoard] = useState<BoardType>(() => initBoard());
@@ -32,93 +118,8 @@ const TutorialGame: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useModalA11y(containerRef, onClose);
-  
-  const steps: TutorialStep[] = [
-    {
-      id: 1,
-      title: '🎲 Первый ход',
-      description: 'Игрок с красными камнями ходит первым. В первый ход можно взять любую фишку с края поля (крайние строки или столбцы), кроме центральных 4 клеток.',
-      setupBoard: () => initBoard(),
-      setupLastPickedTile: () => null,
-      setupCurrentPlayer: () => 'red',
-      hint: 'Кликни на любую фишку в верхнем или нижнем ряду, либо в левом или правом столбце (кроме центра 2×2).',
-    },
-    {
-      id: 2,
-      title: '🌿 Совпадение символов',
-      description: 'Теперь ход чёрных. Нужно взять фишку, у которой растение или явление совпадает с предыдущей взятой фишкой. Предыдущая фишка: 🌸☀️ (сакура+солнце). Подсвечены допустимые ходы.',
-      setupBoard: () => {
-        const b = initBoard();
-        return b;
-      },
-      setupLastPickedTile: () => ({ plant: 'sakura', symbol: 'sun' }),
-      setupCurrentPlayer: () => 'black',
-      hint: 'Нажми на любую фишку, где есть сакура (🌸) или солнце (☀️).',
-    },
-    {
-      id: 3,
-      title: '🏆 Выигрышная комбинация',
-      description: 'Поставь свой камень так, чтобы собрать 4 в ряд по горизонтали. Здесь уже есть 3 красных камня в верхней строке, осталось взять фишку в правом верхнем углу и выиграть.',
-      setupBoard: () => {
-        const b = initBoard();
-        b[0][0] = 'red';
-        b[0][1] = 'red';
-        b[0][2] = 'red';
-        b[0][3] = { plant: 'sakura', symbol: 'sun' };
-        return b;
-      },
-      setupLastPickedTile: () => ({ plant: 'sakura', symbol: 'sun' }),
-      setupCurrentPlayer: () => 'red',
-      expectedMove: { row: 0, col: 3 },
-      hint: 'Кликни на фишку в правом верхнем углу (0,3), чтобы поставить красный камень и выиграть.',
-    },
-    {
-      id: 4,
-      title: '🛡️ Блокировка соперника',
-      description: 'Соперник (чёрные) имеет 3 камня в ряд по вертикали. Поставь свой камень так, чтобы заблокировать его победу.',
-      setupBoard: () => {
-        const b = initBoard();
-        b[0][1] = 'black';
-        b[1][1] = 'black';
-        b[2][1] = 'black';
-        b[3][1] = { plant: 'pine', symbol: 'bird' };
-        return b;
-      },
-      setupLastPickedTile: () => ({ plant: 'pine', symbol: 'bird' }),
-      setupCurrentPlayer: () => 'red',
-      expectedMove: { row: 3, col: 1 },
-      hint: 'Кликни на фишку внизу (3,1), чтобы поставить красный камень и не дать чёрным выстроить ряд.',
-    },
-    {
-      id: 5,
-      title: '🎉 Ничья',
-      description: 'Все клетки заполнены, но победителя нет — ничья. Сделай последний ход, который не приводит к победе.',
-      setupBoard: () => {
-        const b = initBoard();
-        for (let i = 0; i < 4; i++) {
-          for (let j = 0; j < 4; j++) {
-            if (i === 3 && j === 3) {
-              b[i][j] = { plant: 'iris', symbol: 'rain' };
-              continue;
-            }
-            // Шахматная раскраска без линий: исходный (i + j) % 2 даёт
-            // победу красным по главной диагонали и чёрным по побочной,
-            // поэтому две клетки меняем цвет.
-            let isRed = (i + j) % 2 === 0;
-            if (i === 1 && j === 1) isRed = false;
-            if (i === 2 && j === 1) isRed = true;
-            b[i][j] = isRed ? 'red' : 'black';
-          }
-        }
-        return b;
-      },
-      setupLastPickedTile: () => ({ plant: 'iris', symbol: 'rain' }),
-      setupCurrentPlayer: () => 'red',
-      expectedMove: { row: 3, col: 3 },
-      hint: 'Кликни на последнюю фишку в правом нижнем углу (3,3). После этого хода поле заполнится, и победителя не будет — ничья.',
-    },
-  ];
 
+  const steps = STEPS;
   const currentStep = steps[stepIndex];
 
   useEffect(() => {
