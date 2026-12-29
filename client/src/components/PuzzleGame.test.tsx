@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import PuzzleGame from './PuzzleGame';
 import { Board as BoardType, Puzzle, Tile } from '../types/game';
@@ -172,5 +172,307 @@ describe('PuzzleGame: ежедневный режим и практика', () =
       const calls = socket.emit.mock.calls.filter((c: any[]) => c[0] === 'puzzle:request');
       expect(calls).toHaveLength(2);
     });
+  });
+
+  test('без сокета показывает ошибку, кнопки повтора и закрытия работают', () => {
+    const onClose = vi.fn();
+    render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 2 }}
+        playerId="p1"
+        socket={null}
+        onChangeDifficulty={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByRole('alert').textContent).toContain('Нет соединения с сервером');
+    expect(screen.getByText(/Заблокируй соперника/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Попробовать снова' }));
+    expect(screen.getByRole('alert').textContent).toContain('Нет соединения с сервером');
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть пазл' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('ошибка сервера, пустой ответ и успешный повтор', async () => {
+    let call = 0;
+    const socket = makeSocket({
+      'puzzle:request': (_data, cb) => {
+        call += 1;
+        if (call === 1) cb({ error: 'Сервер занят' });
+        else if (call === 2) cb({});
+        else cb({ puzzle: makePuzzle('retry-1') });
+      },
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('alert').textContent).toContain('Сервер занят');
+    fireEvent.click(screen.getByRole('button', { name: 'Попробовать снова' }));
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось получить пазл');
+    fireEvent.click(screen.getByRole('button', { name: 'Попробовать снова' }));
+    expect(
+      await screen.findByRole('gridcell', { name: /Строка 1, столбец 2/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('ежедневный пазл без числовых серий показывает нули', async () => {
+    const socket = makeSocket({
+      'puzzle:daily:request': (_data, cb) => cb({
+        puzzle: makePuzzle(),
+        date: '2026-12-23',
+        solvedToday: false,
+      }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'daily' }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('🔥 Серия: 0')).toBeTruthy();
+    expect(screen.getByText('🏆 Рекорд: 0')).toBeTruthy();
+  });
+
+  test('подсказка, сброс, проверки клика и блокирующий пазл', async () => {
+    const puzzle = makePuzzle('block-1');
+    puzzle.type = 'block';
+    puzzle.difficulty = 2;
+    puzzle.hint = 'Секретная подсказка';
+    puzzle.board[0][3] = { plant: 'pine', symbol: 'rain' };
+    const socket = makeSocket({
+      'puzzle:request': (_data, cb) => cb({ puzzle }),
+      'puzzle:solved': (_data, cb) => cb({ success: true }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 2 }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Секретная подсказка')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Подсказка/ }));
+    expect(screen.getByText('Секретная подсказка')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Подсказка/ }));
+    expect(screen.queryByText('Секретная подсказка')).toBeNull();
+
+    fireEvent.click(screen.getByRole('gridcell', { name: /Строка 1, столбец 4/ }));
+    expect(screen.getByText('❌ Эта фишка не совпадает с предыдущей')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Сброс/ }));
+    expect(screen.queryByText('❌ Эта фишка не совпадает с предыдущей')).toBeNull();
+
+    clickSolutionCell();
+    expect(await screen.findByText('🎉 Вы заблокировали соперника!')).toBeTruthy();
+    expect(screen.queryByText(/Всего решено/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Следующий пазл/ })).toBeTruthy();
+  });
+
+  test('успешный ответ без success не меняет состояние', async () => {
+    const socket = makeSocket({
+      'puzzle:request': (_data, cb) => cb({ puzzle: makePuzzle() }),
+      'puzzle:solved': (_data, cb) => cb({}),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    clickSolutionCell();
+    await waitFor(() => {
+      expect(socket.emit.mock.calls.filter((c: any[]) => c[0] === 'puzzle:solved')).toHaveLength(1);
+    });
+    expect(screen.queryByText(/Пазл решён/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Сброс/ })).toBeTruthy();
+  });
+
+  test('alreadySolved в ежедневном режиме обновляет серию и рекорд', async () => {
+    const socket = makeSocket({
+      'puzzle:daily:request': (_data, cb) => cb({
+        puzzle: makePuzzle(),
+        solvedToday: false,
+        streak: 2,
+        bestStreak: 4,
+      }),
+      'puzzle:daily:solved': (_data, cb) => cb({
+        error: 'Пазл уже решён',
+        alreadySolved: true,
+        dailyStreak: 5,
+        bestDailyStreak: 8,
+      }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'daily' }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    clickSolutionCell();
+    expect(await screen.findByText('✅ Сегодняшний пазл уже решён')).toBeTruthy();
+    expect(screen.getByText('🔥 Серия: 5')).toBeTruthy();
+    expect(screen.getByText('🏆 Рекорд: 8')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Сброс/ })).toBeNull();
+  });
+
+  test('alreadySolved без числовых серий сохраняет прежние значения', async () => {
+    const socket = makeSocket({
+      'puzzle:daily:request': (_data, cb) => cb({
+        puzzle: makePuzzle(),
+        solvedToday: false,
+        streak: 2,
+        bestStreak: 4,
+      }),
+      'puzzle:daily:solved': (_data, cb) => cb({
+        error: 'Пазл уже решён',
+        alreadySolved: true,
+      }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'daily' }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    clickSolutionCell();
+    expect(await screen.findByText('✅ Сегодняшний пазл уже решён')).toBeTruthy();
+    expect(screen.getByText('🔥 Серия: 2')).toBeTruthy();
+    expect(screen.getByText('🏆 Рекорд: 4')).toBeTruthy();
+  });
+
+  test('ежедневный успех без числовых серий сохраняет прежние значения и пишет 0 в сообщении', async () => {
+    const socket = makeSocket({
+      'puzzle:daily:request': (_data, cb) => cb({
+        puzzle: makePuzzle(),
+        solvedToday: false,
+        streak: 2,
+        bestStreak: 4,
+      }),
+      'puzzle:daily:solved': (_data, cb) => cb({ success: true }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'daily' }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    clickSolutionCell();
+    expect(await screen.findByText('🎉 Ежедневный пазл решён! Серия: 0')).toBeTruthy();
+    expect(screen.getByText('🔥 Серия: 2')).toBeTruthy();
+    expect(screen.getByText('🏆 Рекорд: 4')).toBeTruthy();
+  });
+
+  test('ошибка решения показывает текст ошибки', async () => {
+    const socket = makeSocket({
+      'puzzle:request': (_data, cb) => cb({ puzzle: makePuzzle() }),
+      'puzzle:solved': (_data, cb) => cb({ error: 'Ход не решает пазл' }),
+    });
+    render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    clickSolutionCell();
+    expect(await screen.findByText('❌ Ход не решает пазл')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Сброс/ })).toBeTruthy();
+  });
+
+  test('игнорирует устаревшие ответы на запрос и решение', async () => {
+    const requestCallbacks: Array<(res: any) => void> = [];
+    const solveCallbacks: Array<(res: any) => void> = [];
+    const socket = {
+      emit: vi.fn((event: string, _data: any, cb: (res: any) => void) => {
+        if (event === 'puzzle:request') requestCallbacks.push(cb);
+        if (event === 'puzzle:solved') solveCallbacks.push(cb);
+      }),
+    };
+    const { rerender } = render(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p1"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(requestCallbacks).toHaveLength(1);
+    expect(screen.getByText('Генерация пазла...')).toBeTruthy();
+
+    rerender(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p2"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(requestCallbacks).toHaveLength(2);
+    act(() => {
+      requestCallbacks[0]({ puzzle: makePuzzle('stale') });
+    });
+    expect(screen.getByText('Генерация пазла...')).toBeTruthy();
+    act(() => {
+      requestCallbacks[1]({ puzzle: makePuzzle('fresh') });
+    });
+    expect(screen.getByRole('gridcell', { name: /Строка 1, столбец 2/ })).toBeTruthy();
+
+    clickSolutionCell();
+    expect(solveCallbacks).toHaveLength(1);
+
+    rerender(
+      <PuzzleGame
+        mode={{ kind: 'practice', difficulty: 1 }}
+        playerId="p3"
+        socket={socket as any}
+        onChangeDifficulty={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    act(() => {
+      solveCallbacks[0]({ success: true, puzzlesSolved: 9 });
+    });
+    expect(screen.getByText('Генерация пазла...')).toBeTruthy();
+    act(() => {
+      requestCallbacks[2]({ puzzle: makePuzzle('fresh-2') });
+    });
+    expect(screen.getByRole('gridcell', { name: /Строка 1, столбец 2/ })).toBeTruthy();
   });
 });
