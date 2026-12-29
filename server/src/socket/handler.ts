@@ -194,7 +194,7 @@ function sanitize(str: unknown): string {
   return String(str ?? '').replace(/[<>]/g, '').slice(0, 200);
 }
 
-function hasCallback(callback: unknown): callback is (...args: any[]) => void {
+function hasCallback(callback: unknown): callback is (...args: unknown[]) => void {
   return typeof callback === 'function';
 }
 
@@ -741,7 +741,7 @@ function getClientGameState(game: Game, playerSocketId?: string, io?: Server) {
 // ============================================================
 // SPECTATOR HELPERS
 // ============================================================
-function buildSpectatorState(game: Game, io: Server): any {
+function buildSpectatorState(game: Game, io: Server) {
   return {
     ...getClientGameState(game, undefined, io),
     isSpectator: true,
@@ -1751,7 +1751,16 @@ export function setupSocket(
     // --------------------------------------------------------
     socket.on('list_rooms', (callback) => {
       if (!hasCallback(callback)) return;
-      const rooms: any[] = [];
+      const rooms: Array<{
+        roomId: string;
+        players: string;
+        status: string;
+        nickRed: string;
+        nickBlack: string;
+        isActive: boolean;
+        canJoin: boolean;
+        canSpectate: boolean;
+      }> = [];
       for (const [roomId, game] of games.entries()) {
         // Не мутируем состояние игры: отключённый игрок может переподключиться
         // в течение grace-периода, а слот должен оставаться за ним.
@@ -1884,14 +1893,14 @@ export function setupSocket(
           return callback({ error: 'Недопустимый ход' });
         }
 
-        const sim = puzzle.board.map((r: any[]) => [...r]);
+        const sim = puzzle.board.map((r) => [...r]);
         sim[row][col] = 'red';
 
         let solved = false;
         if (puzzle.type === 'win') {
           solved = checkWin(sim, 'red');
         } else {
-          const pickedTile = puzzle.board[row][col];
+          const pickedTile = cell;
           solved = !canWinNextMove(sim, 'black', pickedTile);
         }
         if (!solved) {

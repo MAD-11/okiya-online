@@ -198,9 +198,12 @@ npm run typecheck     # только проверка типов
 
 ```bash
 cd client
-npm test              # Vitest: логика, клавиатура доски, модалки, экран партии
+npm test              # Vitest: логика, компоненты, экран партии, переподключение
+npm run test:coverage # Vitest с проверкой порогов покрытия
 npm run build         # tsc + vite build (проверка типов и сборки)
 ```
+
+Пороги покрытия проверяются в CI для сервера и клиента; при их снижении сборка падает.
 
 ---
 
@@ -208,9 +211,9 @@ npm run build         # tsc + vite build (проверка типов и сбо�
 
 При каждом пуше или PR в `main` / `stable-version` запускается GitHub Actions:
 
-1. **Server (Node 20)** — типы, тесты с покрытием, Redis service
+1. **Server (Node 20)** — типы (включая тесты), тесты с покрытием, Redis service
 2. **Server (Node 22)** — то же
-3. **Client (Node 20)** — типы, тесты (Vitest), production build
+3. **Client (Node 20)** — типы, тесты с покрытием (Vitest), production build
 4. **Client (Node 22)** — то же
 
 Все 4 проверки должны быть зелёными перед мержем PR в `stable-version`.

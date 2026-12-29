@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { Game } from './game/Game';
+import type { GameAnalysis } from './analysis/analyzer';
 import { logger } from './logger';
 import crypto from 'crypto';
 
@@ -197,7 +198,7 @@ export async function closeRedisConnections(): Promise<void> {
 const ANALYSIS_PREFIX = 'okiya:analysis:';
 const ANALYSIS_TTL = 7 * 24 * 60 * 60;
 
-export async function getCachedAnalysis(gameId: string): Promise<any | null> {
+export async function getCachedAnalysis(gameId: string): Promise<GameAnalysis | null> {
   try {
     const raw = await dataClient.get(ANALYSIS_PREFIX + gameId);
     if (!raw) return null;
@@ -208,7 +209,7 @@ export async function getCachedAnalysis(gameId: string): Promise<any | null> {
   }
 }
 
-export async function cacheAnalysis(gameId: string, analysis: any): Promise<void> {
+export async function cacheAnalysis(gameId: string, analysis: GameAnalysis): Promise<void> {
   try {
     await dataClient.set(
       ANALYSIS_PREFIX + gameId,
