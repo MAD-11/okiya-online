@@ -1,5 +1,6 @@
 import { pubClient } from './redis';
 import { logger } from './logger';
+import { Puzzle } from './puzzle/types';
 
 interface GameResult {
   roomId: string;
@@ -208,7 +209,7 @@ const PUZZLE_PREFIX = 'okiya:puzzle:';
 const PUZZLE_TTL = 30 * 60; // 30 минут
 
 interface StoredPuzzle {
-  puzzle: any;
+  puzzle: Puzzle;
   playerId: string;
   createdAt: number;
 }
@@ -250,7 +251,7 @@ export async function getPuzzlesSolved(playerId: string): Promise<number> {
 
 export async function storeActivePuzzle(
   puzzleId: string,
-  puzzle: any,
+  puzzle: Puzzle,
   playerId: string,
 ): Promise<void> {
   try {
@@ -269,7 +270,7 @@ export async function storeActivePuzzle(
 export async function peekActivePuzzle(
   puzzleId: string,
   playerId: string,
-): Promise<any | null> {
+): Promise<Puzzle | null> {
   try {
     const raw = await withTimeout(pubClient.get(PUZZLE_PREFIX + puzzleId), REDIS_TIMEOUT);
     if (!raw) return null;
@@ -297,7 +298,7 @@ return raw
 export async function consumeActivePuzzle(
   puzzleId: string,
   playerId: string,
-): Promise<any | null> {
+): Promise<Puzzle | null> {
   try {
     const key = PUZZLE_PREFIX + puzzleId;
     const raw = await withTimeout(

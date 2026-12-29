@@ -56,6 +56,9 @@ jobs:
       - name: TypeScript typecheck
         run: npx tsc --noEmit -p tsconfig.json
 
+      - name: TypeScript typecheck tests
+        run: npx tsc --noEmit -p tsconfig.test.json
+
       - name: Jest tests with coverage
         run: npm run test:coverage
 
@@ -90,8 +93,8 @@ jobs:
       - name: TypeScript typecheck
         run: npx tsc --noEmit -p tsconfig.json
 
-      - name: Vitest tests
-        run: npm test
+      - name: Vitest tests with coverage
+        run: npm run test:coverage
 
       - name: Production build
         run: npm run build

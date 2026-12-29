@@ -11,26 +11,30 @@ module.exports = {
     '!src/index.ts',
     '!src/logger.ts',
   ],
-  // Временно снижено до реального уровня (~29%).
-  // Поднять после добавления Game.test.ts и stats.test.ts.
   coverageThreshold: {
     global: {
-      statements: 22,
-      branches: 8,
-      functions: 20,
-      lines: 24,
+      statements: 75,
+      branches: 65,
+      functions: 75,
+      lines: 78,
     },
     './src/game/': {
-      statements: 60,
-      branches: 48,
-      functions: 75,
-      lines: 60,
+      statements: 85,
+      branches: 68,
+      functions: 85,
+      lines: 85,
     },
     './src/puzzle/': {
-      statements: 70,
-      branches: 60,
+      statements: 80,
+      branches: 65,
       functions: 80,
-      lines: 70,
+      lines: 80,
+    },
+    './src/socket/': {
+      statements: 65,
+      branches: 50,
+      functions: 65,
+      lines: 65,
     },
   },
   // Предотвращает зависание воркера из-за открытых хендлов (Redis, таймеры)

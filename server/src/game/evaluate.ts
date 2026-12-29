@@ -1,4 +1,4 @@
-import { Board, Tile } from './types';
+import { Board, Tile, Cell } from './types';
 import { checkWin } from './Board';
 
 export const WIN_SCORE = 100000;
@@ -11,7 +11,7 @@ export const CENTER_BONUS = 8;
 export const FLEXIBILITY_BONUS = 2;
 
 function countLineCells(
-  cells: any[],
+  cells: Cell[],
   color: 'red' | 'black',
   oppColor: 'red' | 'black',
 ): { mine: number; opp: number } {
@@ -27,7 +27,7 @@ function countLineCells(
 function countLines(board: Board, color: 'red' | 'black', count: number): number {
   const oppColor = color === 'red' ? 'black' : 'red';
   let result = 0;
-  const check = (cells: any[]) => {
+  const check = (cells: Cell[]) => {
     const { mine, opp } = countLineCells(cells, color, oppColor);
     if (mine === count && opp === 0) result++;
   };
